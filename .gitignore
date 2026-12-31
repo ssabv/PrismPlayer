@@ -1,0 +1,37 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+
+# Logs & temporary artifacts
+*.log
+*.pid
+*.apk
+*.aab
+ui_v*.xml
+
+# Local manual backups & audit captures (kept on disk, excluded from Git)
+design/backups/
+audit/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+
+# Machine-only configuration and unpublished material
+prism-private.properties
+*.keystore
+*.jks
+*.p12
+.env*
+design/
+*.mp4
+*.zip
+*.pyc
+*交接*.md
+棱镜开发接力棒.md

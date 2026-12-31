@@ -1,0 +1,1665 @@
+package com.prism.player.ui.components
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.PixelCopy
+import android.view.Surface
+import android.view.SurfaceView
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import com.prism.player.core.cache.ImageCacheHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+enum class DetailTransitionStyle {
+    POSTER_CARD,
+    IN_PLACE_EXPAND
+}
+
+/**
+ * Exact window-space bounds of the tapped poster/card used for Container Transform expand & shrink.
+ * [scopeKey] prevents Hero/transition collisions across pages (e.g. `home_<id>` vs `category_<catId>_<id>`).
+ */
+data class PosterOriginBounds(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val cornerRadiusDp: Float = 15f,
+    val imageUrl: String = "",
+    val imageCacheKey: String = "",
+    val placeholderCacheKey: String = "",
+    val scopeKey: String = "",
+    val isFullBleedHero: Boolean = false,
+    /** 首页竖版海报采用 Alignment.TopCenter 裁切，飞行时从 top 对齐平滑过渡至详情页居中裁切，消除第 0 帧跳变。 */
+    val heroTopAligned: Boolean = false,
+    /** 点击首页轮播海报时保存的当前 Painter（仅当前 UI 会话），飞行层直接复用，避免重新异步取图造成闪帧。 */
+    val heroPainter: Painter? = null,
+    val transitionStyle: DetailTransitionStyle = DetailTransitionStyle.POSTER_CARD
+) {
+    companion object {
+        fun fromRect(
+            rect: Rect,
+            cornerRadiusDp: Float = 15f,
+            imageUrl: String = "",
+            scopeKey: String = "",
+            isFullBleedHero: Boolean = false,
+            imageCacheKey: String = "",
+            placeholderCacheKey: String = "",
+            heroPainter: Painter? = null,
+            transitionStyle: DetailTransitionStyle = DetailTransitionStyle.POSTER_CARD,
+            heroTopAligned: Boolean = false
+        ): PosterOriginBounds {
+            return PosterOriginBounds(
+                left = rect.left,
+                top = rect.top,
+                width = rect.width.coerceAtLeast(1f),
+                height = rect.height.coerceAtLeast(1f),
+                cornerRadiusDp = cornerRadiusDp,
+                imageUrl = imageUrl,
+                imageCacheKey = imageCacheKey,
+                placeholderCacheKey = placeholderCacheKey,
+                scopeKey = scopeKey,
+                isFullBleedHero = isFullBleedHero,
+                heroTopAligned = heroTopAligned,
+                heroPainter = heroPainter,
+                transitionStyle = transitionStyle
+            )
+        }
+    }
+}
+
+private val StandardEmphasizedEasing = CubicBezierEasing(0.16f, 0.90f, 0.20f, 1.0f)
+private val StandardExitEasing = CubicBezierEasing(0.24f, 0.08f, 0.16f, 1.0f)
+private val HeroSceneEasing = CubicBezierEasing(0.24f, 0.10f, 0.22f, 1.0f)
+
+private fun mixRect(a: Rect, b: Rect, p: Float): Rect {
+    val t = p.coerceIn(0f, 1f)
+    fun mix(x: Float, y: Float) = x + (y - x) * t
+    return Rect(mix(a.left, b.left), mix(a.top, b.top), mix(a.right, b.right), mix(a.bottom, b.bottom))
+}
+
+/**
+ * 首页轮播 Hero 海报的独立全屏飞行层：
+ * 只在屏幕空间里把源矩形插值到详情头图矩形，不缩放底层详情页，避免「先插值再套父层缩放」的二次变换。
+ * 复用首页同一张图片的 Coil 缓存键，并用底部羽化遮罩与首页 / 详情头图对齐。
+ */
+@Composable
+private fun HeroFlightPoster(
+    origin: PosterOriginBounds,
+    target: Rect?,
+    progress: Float,
+    alpha: Float,
+    onImageReady: () -> Unit
+) {
+    if (origin.imageUrl.isBlank()) return
+    val context = LocalContext.current
+    val request = remember(origin.imageUrl, origin.imageCacheKey, origin.placeholderCacheKey) {
+        ImageRequest.Builder(context)
+            .data(origin.imageUrl)
+            .apply {
+                if (origin.imageCacheKey.isNotBlank()) {
+                    memoryCacheKey(origin.imageCacheKey)
+                    diskCacheKey(origin.imageCacheKey)
+                }
+                if (origin.placeholderCacheKey.isNotBlank()) {
+                    placeholderMemoryCacheKey(origin.placeholderCacheKey)
+                }
+            }
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    val fallbackPainter = coil.compose.rememberAsyncImagePainter(
+        model = request,
+        contentScale = ContentScale.Crop,
+        filterQuality = FilterQuality.High
+    )
+    val painter: Painter = origin.heroPainter ?: fallbackPainter
+    val painterState = fallbackPainter.state
+    val ready = origin.heroPainter != null ||
+        painterState is coil.compose.AsyncImagePainter.State.Success ||
+        painterState is coil.compose.AsyncImagePainter.State.Error
+    val latestOnImageReady by rememberUpdatedState(onImageReady)
+    LaunchedEffect(ready) {
+        if (ready) latestOnImageReady()
+    }
+    val source = remember(origin.left, origin.top, origin.width, origin.height) {
+        Rect(origin.left, origin.top, origin.left + origin.width, origin.top + origin.height)
+    }
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    ) {
+        if (alpha <= 0.001f) return@Canvas
+        val frame = if (target != null) mixRect(source, target, progress) else source
+        if (frame.width <= 1f || frame.height <= 1f) return@Canvas
+        val intrinsic = painter.intrinsicSize
+        if (intrinsic == Size.Unspecified || !intrinsic.width.isFinite() || !intrinsic.height.isFinite() ||
+            intrinsic.width <= 0f || intrinsic.height <= 0f
+        ) return@Canvas
+        val fill = maxOf(frame.width / intrinsic.width, frame.height / intrinsic.height)
+        val drawn = Size(intrinsic.width * fill, intrinsic.height * fill)
+        val centeredY = frame.center.y - drawn.height / 2f
+        val topAlignedY = frame.top
+        val drawY = if (origin.heroTopAligned) topAlignedY else centeredY
+        clipRect(frame.left, frame.top, frame.right, frame.bottom) {
+            translate(frame.center.x - drawn.width / 2f, drawY) {
+                with(painter) { draw(drawn, alpha = alpha.coerceIn(0f, 1f)) }
+            }
+        }
+        // 与首页 / 详情主视觉共用的底部羽化参数，飞行途中不出现跳变或硬切边。
+        drawRect(
+            brush = com.prism.player.ui.theme.HeroFeatherSpec.flightBottomMaskBrush(
+                heroTopAligned = origin.heroTopAligned,
+                progress = progress,
+                startY = frame.top,
+                endY = frame.bottom
+            ),
+            topLeft = Offset(frame.left, frame.top),
+            size = Size(frame.width, frame.height),
+            blendMode = BlendMode.DstIn
+        )
+    }
+}
+
+/**
+ * Single stack-entry Container Transform host used inside a true multi-level detail back stack.
+ * - Expands smoothly from [origin] rect & corners.
+ * - Android Predictive Back: TransformOrigin.Center uniform shrink (1.0f -> 0.85f) + 0dp -> 46dp continuous corners.
+ * - Cards return to their bounds. The home carousel fades in place with a bottom-up wipe.
+ * - `try/finally` strictly guarantees `isClosing` / `isRendered` cleanup so no invisible layer can ever freeze Home clicks.
+ */
+/** Shared 0..1 recession driver so the underlying page shrinks & dims smoothly as a Detail page opens. */
+class DetailRecessionState {
+    internal var progressProvider by mutableStateOf<(() -> Float)?>(null)
+    fun currentProgress(): Float = progressProvider?.invoke()?.coerceIn(0f, 1f) ?: 0f
+}
+
+@Composable
+fun ContainerTransformStackItem(
+    entryKey: String,
+    origin: PosterOriginBounds?,
+    onDismissFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
+    enterDurationMs: Int = 380,
+    recessionState: DetailRecessionState? = null,
+    onHeroFallbackExit: () -> Unit = {},
+    content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean, onHeroTargetBounds: (Rect?) -> Unit) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val bgColor = MaterialTheme.colorScheme.background
+
+    var isRendered by remember(entryKey) { mutableStateOf(true) }
+    var isClosing by remember(entryKey) { mutableStateOf(false) }
+    var isSettled by remember(entryKey) { mutableStateOf(false) }
+    var heroTargetRect by remember(entryKey) { mutableStateOf<Rect?>(null) }
+    var heroImageReady by remember(entryKey) { mutableStateOf(false) }
+
+    val expandProgress = remember(entryKey) { Animatable(0f) }
+    val backProgress = remember(entryKey) { Animatable(0f) }
+    var swipeEdgeDir by remember(entryKey) { mutableFloatStateOf(1f) }
+
+    val fromSearch = origin?.scopeKey?.startsWith("search_") == true
+    val isHeroOrigin = origin?.isFullBleedHero == true
+    val isInPlaceOrigin = origin != null && !isHeroOrigin &&
+        (origin.transitionStyle == DetailTransitionStyle.IN_PLACE_EXPAND || origin.width > origin.height * 1.08f)
+    val latestEnterMs by rememberUpdatedState(enterDurationMs)
+    val latestOnDismiss by rememberUpdatedState(onDismissFinished)
+    val latestOnHeroFallbackExit by rememberUpdatedState(onHeroFallbackExit)
+    fun transitionDurationMs(): Int = (latestEnterMs * 1.36f).roundToInt().coerceIn(490, 660)
+    fun inPlaceEnterDurationMs(): Int = (latestEnterMs * 1.08f).roundToInt().coerceIn(360, 480)
+    fun inPlaceCloseDurationMs(): Int = (latestEnterMs * 0.72f).roundToInt().coerceIn(240, 340)
+
+    LaunchedEffect(entryKey) {
+        isClosing = false
+        isSettled = false
+        heroTargetRect = null
+        backProgress.snapTo(0f)
+        expandProgress.snapTo(0f)
+        try {
+            if (isHeroOrigin) {
+                // 等详情页头图完成首次布局，并且飞行海报复用到的图片已经可画，再开始展开；
+                // 两者缺一时保持首页原样可见，避免中途缺图造成闪屏。超时兜底防止卡死。
+                val imageProvided = origin?.heroPainter != null || origin?.imageUrl.isNullOrBlank() == true
+                withTimeoutOrNull(500L) {
+                    snapshotFlow {
+                        heroTargetRect != null && (imageProvided || heroImageReady)
+                    }.first { it }
+                }
+            }
+            expandProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = when {
+                    fromSearch -> spring(dampingRatio = 0.92f, stiffness = 310f)
+                    isHeroOrigin -> tween(durationMillis = transitionDurationMs(), easing = androidx.compose.animation.core.LinearEasing)
+                    isInPlaceOrigin -> tween(durationMillis = inPlaceEnterDurationMs(), easing = HeroSceneEasing)
+                    else -> tween(durationMillis = transitionDurationMs(), easing = StandardEmphasizedEasing)
+                }
+            )
+            isSettled = true
+        } catch (_: CancellationException) {
+            isSettled = true
+        }
+    }
+
+    val performClose: () -> Unit = {
+        if (!isClosing && isRendered) {
+            isClosing = true
+            if (origin == null) isSettled = false
+            scope.launch {
+                try {
+                    val closeSpec: androidx.compose.animation.core.AnimationSpec<Float> = when {
+                        fromSearch -> spring(dampingRatio = 0.96f, stiffness = 360f)
+                        isHeroOrigin && origin != null -> {
+                            // 有锚点返回：基准时长约为展开的 0.66（约 340ms），收回更利落；手势已收回一部分时按剩余距离缩短。
+                            val full = (transitionDurationMs() * 0.66f).roundToInt().coerceAtLeast(70)
+                            val remaining = expandProgress.value.coerceIn(0f, 1f)
+                            val ms = (full * sqrt(remaining.toDouble()).toFloat()).roundToInt().coerceIn(70, full)
+                            tween(durationMillis = ms, easing = androidx.compose.animation.core.LinearEasing)
+                        }
+                        isInPlaceOrigin -> tween(durationMillis = inPlaceCloseDurationMs(), easing = HeroSceneEasing)
+                        else -> tween(durationMillis = (transitionDurationMs() * 0.70f).roundToInt().coerceIn(280, 380), easing = StandardExitEasing)
+                    }
+                    expandProgress.animateTo(targetValue = 0f, animationSpec = closeSpec)
+                } finally {
+                    isClosing = false
+                    isRendered = false
+                    latestOnDismiss()
+                }
+            }
+        }
+    }
+
+    DisposableEffect(recessionState, entryKey, isRendered) {
+        val provider: () -> Float = {
+            if (!isRendered) 0f
+            else expandProgress.value.coerceIn(0f, 1f) * (1f - 0.85f * backProgress.value.coerceIn(0f, 1f))
+        }
+        if (recessionState != null && isRendered) {
+            recessionState.progressProvider = provider
+        }
+        onDispose {
+            if (recessionState != null && recessionState.progressProvider === provider) {
+                recessionState.progressProvider = null
+            }
+        }
+    }
+
+    if (!isRendered) return
+
+    PredictiveBackHandler(enabled = backEnabled && !isClosing) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                swipeEdgeDir = if (backEvent.swipeEdge == 0) 1f else -1f
+                if (isHeroOrigin) {
+                    // 首页 Hero：手势直接驱动同一进度，松手后可无缝衔接完成或取消动画。
+                    expandProgress.snapTo((1f - backEvent.progress.coerceIn(0f, 1f)).coerceIn(0f, 1f))
+                } else {
+                    backProgress.snapTo(backEvent.progress.coerceIn(0f, 1f))
+                }
+            }
+            performClose()
+        } catch (_: CancellationException) {
+            if (isHeroOrigin) {
+                expandProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 420f)
+                )
+            } else {
+                backProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val fullW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val fullH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+        if (origin != null && origin.isFullBleedHero) {
+            val hero = origin
+            val hp = expandProgress.value.coerceIn(0f, 1f)
+            val target = heroTargetRect
+            val imageReadyForDraw = hero.heroPainter != null || heroImageReady
+            val flightP = HeroSceneEasing.transform(
+                com.prism.player.core.player.HeroTransitionMath.flightFraction(hp)
+            )
+            // 飞行阶段保持飞行层 100% 不透明，到达 target 1:1 贴合后再平滑交叉淡出露出像素一致的详情头图；
+            // 返回时先在 target 原位淡入飞行层，再平滑飞回首页，彻底消除「放大又突然缩小」跳跃感。
+            val overlayAlpha = com.prism.player.core.player.HeroTransitionMath.overlayAlpha(
+                hp = hp,
+                hasTarget = target != null,
+                isClosing = isClosing
+            )
+            val detailContentAlpha = com.prism.player.core.player.HeroTransitionMath.detailHeroAlpha(hp)
+            val revealFrameBottom = if (target != null) {
+                lerp(hero.top + hero.height, target.bottom, flightP)
+            } else {
+                hero.top + hero.height
+            }
+            if (isClosing && target == null) {
+                // 详情已滚离顶部/拿不到头图锚点时退回普通退出：通知首页恢复显示自己的轮播海报。
+                SideEffect { latestOnHeroFallbackExit() }
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            // 详情内容跟随飞行海报底边柔边揭示，飞行未完成前顶部不提前抢画。
+                            if (hp < 0.999f) {
+                                val feather = 56.dp.toPx()
+                                val edge = lerp(revealFrameBottom.coerceIn(0f, size.height), size.height + feather, smoothStep(hp))
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(Color.Black.copy(alpha = detailContentAlpha), Color.Transparent),
+                                        startY = edge - feather,
+                                        endY = edge
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                        }
+                ) {
+                    content(performClose, isSettled) { heroTargetRect = it }
+                }
+                if (hero.heroPainter != null || hero.imageUrl.isNotBlank()) {
+                    // 复用点击时保存的 Painter 原地占位并飞入，返回时也由它接管，不重新取图、不闪空。
+                    HeroFlightPoster(
+                        origin = hero,
+                        target = target,
+                        progress = flightP,
+                        alpha = if (imageReadyForDraw) overlayAlpha else 0f,
+                        onImageReady = { heroImageReady = true }
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        val gesture = backProgress.value.coerceIn(0f, 1f)
+        val isHero = origin?.isFullBleedHero == true
+        val progress = expandProgress.value.coerceIn(0f, 1f) * (1f - 0.78f * gesture)
+        val p = if (isHero) 1f else progress
+        val bp = if (origin == null) gesture else 0f
+        val o = origin
+
+        val useInPlaceExpand = o != null && !isHero &&
+            (o.transitionStyle == DetailTransitionStyle.IN_PLACE_EXPAND || o.width > o.height * 1.08f)
+
+        val scrimAlpha = if (isHero) 0f else (0.28f * p * (1f - bp * 0.60f)).coerceIn(0f, 0.30f)
+        if (scrimAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+            )
+        }
+
+        // 中心锚点 Predictive Back 均匀缩放 (1.0f -> 0.85f) + 四角连续圆角 (0dp -> 42dp)
+        val backScale = 1f - 0.15f * bp
+        val backTx = with(density) { (14.dp * bp * swipeEdgeDir).toPx() } * p
+        val backTy = with(density) { (8.dp * bp).toPx() } * p
+
+        // 展开、收起及预测性返回全程维持连续圆角，仅在完全静止贴边 (p > 0.94) 时才柔顺收至 0dp，杜绝缩小时出现尖角。
+        val settleMask = 1f - smoothStep((p - 0.94f) / 0.06f)
+        val baseCardCorner = o?.cornerRadiusDp ?: 18f
+        val transitionCorner = lerp(baseCardCorner, 36f, kotlin.math.sin(p * Math.PI).toFloat().coerceIn(0f, 1f))
+        val visibleRadius = maxOf(
+            if (isHero) 0f else maxOf(baseCardCorner, transitionCorner) * settleMask,
+            42f * maxOf(bp, gesture * 0.94f)
+        )
+        val elevationDp = if (!isHero && (p < 0.99f || bp > 0.01f)) 24.dp else 0.dp
+
+        if (useInPlaceExpand && o != null) {
+            // 日历/收藏/16:9 横卡等已有信息流容器：类 Hero 顺势原地展开，不弹出畸变小方框，不压扁内容。
+            val contentAlpha = if (p >= 0.99f) 1f else smoothStep((p / 0.36f).coerceIn(0f, 1f))
+            val pivotY = ((o.top + o.height / 2f) / fullH).coerceIn(0.14f, 0.72f)
+            val scale = (lerp(0.955f, 1f, p) * backScale).coerceAtLeast(0.01f)
+            val glideY = with(density) { (26.dp.toPx() * (1f - p)) } + backTy
+            val radiusPx = with(density) { visibleRadius.dp.toPx() }
+            val outline = if (radiusPx <= 0.05f) {
+                androidx.compose.ui.graphics.RectangleShape
+            } else {
+                androidx.compose.foundation.shape.GenericShape { size, _ ->
+                    addRoundRect(
+                        RoundRect(
+                            0f, 0f, size.width, size.height,
+                            CornerRadius(radiusPx / scale, radiusPx / scale)
+                        )
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0.5f, pivotY)
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = backTx
+                        translationY = glideY
+                        alpha = if (p >= 0.995f) 1f else smoothStep((p / 0.22f).coerceIn(0f, 1f))
+                    }
+                    .then(
+                        if (p < 0.995f) {
+                            Modifier
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    val anchorBottom = (o.top + o.height).coerceIn(size.height * 0.16f, size.height * 0.65f)
+                                    val feather = 56.dp.toPx()
+                                    val edge = lerp(anchorBottom, size.height + feather, p)
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(Color.Black.copy(alpha = contentAlpha), Color.Transparent),
+                                            startY = edge - feather,
+                                            endY = edge
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                        } else Modifier
+                    )
+                    .shadow(elevation = elevationDp, shape = outline)
+                    .clip(outline)
+                    .background(bgColor)
+            ) {
+                content(performClose, isSettled, {})
+            }
+            return@BoxWithConstraints
+        }
+
+        val heroPivot = if (isHero && o != null) ((o.top + o.height / 2f) / fullH).coerceIn(0f, 1f) else 0.5f
+        val startScaleX = when {
+            isHero -> 1f
+            o != null -> (o.width / fullW).coerceIn(0.001f, 1f)
+            else -> 0.90f
+        }
+        val startScaleY = when {
+            isHero -> 1f
+            o != null -> (o.height / fullH).coerceIn(0.001f, 1f)
+            else -> 0.90f
+        }
+        val startCenterX = if (o != null && !isHero) (o.left + o.width / 2f) - (fullW / 2f) else 0f
+        val startCenterY = if (o != null && !isHero) (o.top + o.height / 2f) - (fullH / 2f) else 0f
+
+        val expandScaleX = lerp(startScaleX, 1f, p)
+        val expandScaleY = lerp(startScaleY, 1f, p)
+        val expandTx = lerp(startCenterX, 0f, p)
+        val expandTy = lerp(startCenterY, 0f, p)
+
+        val finalScaleX = expandScaleX * backScale
+        val finalScaleY = expandScaleY * backScale
+        val finalTx = expandTx + backTx
+        val finalTy = expandTy + backTy
+
+        val radiusPx = with(density) { visibleRadius.dp.toPx() }
+        val outline = if (radiusPx == 0f) androidx.compose.ui.graphics.RectangleShape
+        else androidx.compose.foundation.shape.GenericShape { size, _ ->
+            addRoundRect(RoundRect(0f, 0f, size.width, size.height,
+                CornerRadius(radiusPx / finalScaleX, radiusPx / finalScaleY)))
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    transformOrigin = if (isHero) TransformOrigin(0.5f, heroPivot) else TransformOrigin.Center
+                    scaleX = finalScaleX
+                    scaleY = finalScaleY
+                    translationX = finalTx
+                    translationY = finalTy
+                    alpha = when {
+                        isHero -> p
+                        o == null -> p.coerceIn(0f, 1f)
+                        p < 0.14f -> smoothStep((p / 0.14f).coerceIn(0f, 1f))
+                        else -> 1f
+                    }
+                }
+                .then(if (isHero && progress < 1f && o != null) Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        // Fade in place and wipe to the carousel bottom without masking Home.
+                        val bottom = (o.top + o.height).coerceIn(0f, size.height)
+                        val feather = 56.dp.toPx()
+                        val edge = lerp(bottom, size.height + feather, progress)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Black.copy(alpha = progress), Color.Transparent),
+                                startY = edge - feather,
+                                endY = edge
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    } else Modifier)
+                .shadow(elevation = elevationDp, shape = outline)
+                .clip(outline)
+                .background(bgColor)
+        ) {
+            content(performClose, isSettled, {})
+
+            if (!isHero && o != null && o.imageUrl.isNotBlank() && p < 0.84f) {
+                val bridgeAlpha = (1f - smoothStep((p - 0.26f) / 0.54f)).coerceIn(0f, 1f)
+                if (bridgeAlpha > 0.01f) {
+                    AsyncImage(
+                        model = o.imageUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = bridgeAlpha }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Legacy single-item wrapper kept for compatibility.
+ */
+@Composable
+fun ContainerTransformHost(
+    visible: Boolean,
+    origin: PosterOriginBounds?,
+    onDismissFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    enterDurationMs: Int = 380,
+    content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean) -> Unit
+) {
+    if (!visible) return
+    ContainerTransformStackItem(
+        entryKey = origin?.scopeKey ?: "single_detail",
+        origin = origin,
+        onDismissFinished = onDismissFinished,
+        modifier = modifier,
+        enterDurationMs = enterDurationMs
+    ) { requestClose, isTransitionSettled, _ ->
+        content(requestClose, isTransitionSettled)
+    }
+}
+
+
+private val CinemaTransitionEasing = CubicBezierEasing(0.32f, 0.0f, 0.20f, 1.0f)
+private val CoverExpandEasing = CubicBezierEasing(0.22f, 0.0f, 0.16f, 1.0f)
+
+internal fun smoothStep(x: Float): Float {
+    val c = x.coerceIn(0f, 1f)
+    return c * c * (3f - 2f * c)
+}
+
+/**
+ * Single-shot last-frame capturer for seamless reverse playback collapse.
+ * Runs PixelCopy on a short-lived background HandlerThread with a bounded timeout.
+ */
+class PlaybackFrameCapturer {
+    @Volatile
+    var surfaceView: SurfaceView? = null
+
+    suspend fun captureLastFrame(activity: Activity? = null, maxLongSide: Int = 960): ImageBitmap? {
+        // 1) Prefer full Activity Window PixelCopy so visible player controls/icons are preserved on exit
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val win = activity.window
+            val decor = win?.decorView
+            if (win != null && decor != null && decor.isAttachedToWindow && decor.width > 0 && decor.height > 0) {
+                val dw = decor.width.toFloat()
+                val dh = decor.height.toFloat()
+                val scale = (maxLongSide.toFloat() / maxOf(dw, dh)).coerceAtMost(1f)
+                val bw = (dw * scale).roundToInt().coerceAtLeast(16)
+                val bh = (dh * scale).roundToInt().coerceAtLeast(16)
+                val winBmp = try {
+                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+                if (winBmp != null) {
+                    val thread = HandlerThread("PrismExitWinCapture").apply { start() }
+                    val handler = Handler(thread.looper)
+                    val ok = try {
+                        val status = withTimeoutOrNull(180L) {
+                            suspendCancellableCoroutine { cont ->
+                                try {
+                                    PixelCopy.request(win, winBmp, { res ->
+                                        if (cont.isActive) cont.resume(res)
+                                    }, handler)
+                                } catch (_: IllegalArgumentException) {
+                                    if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                                }
+                            }
+                        }
+                        if (status == PixelCopy.SUCCESS) {
+                            true
+                        } else {
+                            if (status != null) winBmp.recycle()
+                            false
+                        }
+                    } finally {
+                        thread.quitSafely()
+                    }
+                    if (ok) return winBmp.asImageBitmap()
+                }
+            }
+        }
+        // 2) Fallback: SurfaceView-only PixelCopy
+        val view = surfaceView ?: return null
+        if (!view.isAttachedToWindow || !view.holder.surface.isValid || view.width <= 0 || view.height <= 0) {
+            return null
+        }
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        val scale = (maxLongSide.toFloat() / maxOf(vw, vh)).coerceAtMost(1f)
+        val bw = (vw * scale).roundToInt().coerceAtLeast(16)
+        val bh = (vh * scale).roundToInt().coerceAtLeast(16)
+        val bitmap = try {
+            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+        val thread = HandlerThread("PrismExitFrameCapture").apply { start() }
+        val handler = Handler(thread.looper)
+        return try {
+            val status = withTimeoutOrNull(140L) {
+                suspendCancellableCoroutine { cont ->
+                    try {
+                        PixelCopy.request(view, bitmap, { res ->
+                            if (cont.isActive) cont.resume(res)
+                        }, handler)
+                    } catch (_: IllegalArgumentException) {
+                        if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                    }
+                }
+            }
+            if (status == PixelCopy.SUCCESS) {
+                bitmap.asImageBitmap()
+            } else {
+                // Only recycle immediately when PixelCopy finished synchronously/with error;
+                // on timeout let GC reclaim after thread quits to avoid recycling mid-copy.
+                if (status != null) bitmap.recycle()
+                null
+            }
+        } finally {
+            thread.quitSafely()
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun currentDisplayRotation(activity: Activity): Int {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        activity.display?.rotation ?: Surface.ROTATION_0
+    } else {
+        activity.windowManager.defaultDisplay.rotation
+    }
+}
+
+private fun DrawScope.drawCover(painter: androidx.compose.ui.graphics.painter.Painter, at: Offset, box: Size, opacity: Float) {
+    val source = painter.intrinsicSize
+    if (source == Size.Unspecified || source.width <= 0 || source.height <= 0) return
+    val extent = source * maxOf(box.width / source.width, box.height / source.height)
+    translate(at.x + (box.width - extent.width) / 2, at.y + (box.height - extent.height) / 2) {
+        with(painter) { draw(extent, alpha = opacity) }
+    }
+}
+
+private fun DrawScope.drawFittedFrame(
+    frame: ImageBitmap,
+    topLeft: Offset,
+    boxSize: Size,
+    fitToCropFactor: Float,
+    alpha: Float
+) {
+    if (frame.width <= 0 || frame.height <= 0 || boxSize.width <= 0f || boxSize.height <= 0f) return
+    val fitScale = minOf(boxSize.width / frame.width.toFloat(), boxSize.height / frame.height.toFloat())
+    val cropScale = maxOf(boxSize.width / frame.width.toFloat(), boxSize.height / frame.height.toFloat())
+    val scale = lerp(cropScale, fitScale, fitToCropFactor.coerceIn(0f, 1f))
+    val drawW = (frame.width * scale).roundToInt().coerceAtLeast(1)
+    val drawH = (frame.height * scale).roundToInt().coerceAtLeast(1)
+    val dstX = (topLeft.x + (boxSize.width - drawW) * 0.5f).roundToInt()
+    val dstY = (topLeft.y + (boxSize.height - drawH) * 0.5f).roundToInt()
+    drawImage(
+        image = frame,
+        dstOffset = IntOffset(dstX, dstY),
+        dstSize = IntSize(drawW, drawH),
+        alpha = alpha.coerceIn(0f, 1f),
+        filterQuality = FilterQuality.Medium
+    )
+}
+
+internal enum class PlaybackTransitionPhase {
+    IDLE,
+    EXPANDING,
+    WAITING_LANDSCAPE,
+    PLAYING,
+    WAITING_PORTRAIT,
+    COLLAPSING
+}
+
+/** 顶层转场状态机的对外阶段（由 MainActivity 持有，用于统一观测/管理起播展开与退出收回）。 */
+enum class PlayerTransitionPhase {
+    IDLE,
+    EXPANDING,
+    PLAYING,
+    WAIT_PORTRAIT,
+    COLLAPSING
+}
+
+/**
+ * 顶层转场状态快照：
+ * - [phase]：当前阶段；
+ * - [sourceBounds]：被点击卡片的精确屏幕坐标（展开起点 / 收回终点）；
+ * - [coverUrl]：该卡片封面图地址（截帧失败时的回退画面）；
+ * - [exitFrameBitmap]：退出播放时截取的视频最后一帧（收回转场画面）。
+ */
+data class PlayerTransitionState(
+    val phase: PlayerTransitionPhase = PlayerTransitionPhase.IDLE,
+    val sourceBounds: Rect = Rect.Zero,
+    val coverUrl: String = "",
+    val exitFrameBitmap: ImageBitmap? = null
+)
+
+/**
+ * Snapshot of the clicked Play/Continue button or episode thumbnail card used for
+ * the HarmonyOS-style 90° one-take rotate-and-expand playback transition.
+ */
+data class PlaybackSourceAnchor(
+    val bounds: Rect,
+    val isCard: Boolean,
+    val cornerRadiusDp: Float,
+    val label: String = "",
+    val surfaceColor: Color = Color(0xFF141820),
+    val contentColor: Color = Color.White,
+    /** 仅「继续观看」封面使用：顶层封面独立旋转，底层首页保持竖屏静止。 */
+    val coverFlight: Boolean = false,
+    val imageUrl: String = "",
+    val imageItemId: String = "",
+    val imageType: String = "",
+    val imageTag: String? = null,
+    val imageSizeTier: String = "w780",
+    val placeholderCacheKey: String? = null
+)
+
+internal fun Rect.isValidPlaybackAnchor(windowSize: IntSize): Boolean {
+    return windowSize.width > 0 &&
+        windowSize.height > 0 &&
+        left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() &&
+        width > 4f && height > 4f &&
+        right > 0f && left < windowSize.width.toFloat() &&
+        bottom > 0f && top < windowSize.height.toFloat()
+}
+
+/**
+ * Keeps hidden pages alive in composition (preserving LazyColumn/LazyRow scroll, season,
+ * episode, and version selections) while completely skipping layout, landscape reflow,
+ * onGloballyPositioned overwrites, drawing, and touch hit-testing.
+ */
+internal fun Modifier.freezeWhenHidden(hidden: Boolean): Modifier = this.layout { measurable, constraints ->
+    if (hidden) {
+        layout(0, 0) {}
+    } else {
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) {
+            placeable.placeRelative(0, 0)
+        }
+    }
+}
+
+internal fun buildAnchorCoverRequest(
+    context: Context,
+    anchor: PlaybackSourceAnchor
+): ImageRequest {
+    return if (anchor.imageSizeTier.isNotBlank()) {
+        ImageCacheHelper.buildCachedImageRequest(
+            context = context,
+            url = anchor.imageUrl,
+            itemId = anchor.imageItemId,
+            imageType = anchor.imageType,
+            imageTag = anchor.imageTag,
+            sizeTier = anchor.imageSizeTier,
+            placeholderKey = anchor.placeholderCacheKey
+        )
+    } else {
+        ImageRequest.Builder(context)
+            .data(anchor.imageUrl)
+            .apply {
+                if (!anchor.placeholderCacheKey.isNullOrBlank()) {
+                    placeholderMemoryCacheKey(anchor.placeholderCacheKey)
+                }
+            }
+            .crossfade(false)
+            .build()
+    }
+}
+
+internal class PlaybackFlight(
+    val id: Long = System.nanoTime(),
+    val anchor: PlaybackSourceAnchor?,
+    val portraitSize: IntSize,
+    val rotate90: Boolean,
+    val targetOrientation: Int,
+    val previousOrientation: Int
+) {
+    val progress = Animatable(0f)   // 0f = source anchor, 1f = full-screen cinema black
+    val veilAlpha = Animatable(1f)  // smooth fade into PlayerScreen & takeover on exit
+    var phase by mutableStateOf(PlaybackTransitionPhase.EXPANDING)
+    var resolveMs = 0L
+    var openedAtNs: Long? = null
+    var playerMounted by mutableStateOf(false)
+    var hideUnderlying by mutableStateOf(false)
+    var exitRequested by mutableStateOf(false)
+    var cancelRequested by mutableStateOf(false)
+    var capturedFrame by mutableStateOf<ImageBitmap?>(null)
+    var collapseStartAngle by mutableFloatStateOf(90f)
+}
+
+private fun setWindowRotationJumpcut(activity: Activity): Int? {
+    val win = activity.window ?: return null
+    val attrs = win.attributes ?: return null
+    val prev = attrs.rotationAnimation
+    if (prev != WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT) {
+        attrs.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+        win.attributes = attrs
+    }
+    return prev
+}
+
+private fun restoreWindowRotationAnimation(activity: Activity, saved: Int?) {
+    if (saved == null) return
+    val win = activity.window ?: return
+    val attrs = win.attributes ?: return
+    if (attrs.rotationAnimation != saved) {
+        attrs.rotationAnimation = saved
+        win.attributes = attrs
+    }
+}
+
+private fun setSystemBarsVisible(activity: Activity, visible: Boolean) {
+    val win = activity.window ?: return
+    val ic = WindowCompat.getInsetsController(win, win.decorView)
+    if (visible) {
+        ic.show(WindowInsetsCompat.Type.systemBars())
+    } else {
+        ic.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ic.hide(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+@Composable
+internal fun PlaybackTransition(
+    flight: PlaybackFlight,
+    activity: Activity,
+    windowSize: IntSize,
+    isInPipMode: Boolean,
+    onRequestMountPlayer: () -> Unit,
+    onPauseAndReport: () -> Unit,
+    onCaptureLastFrame: suspend () -> ImageBitmap?,
+    onStopAndUnmountPlayer: () -> Unit,
+    onFinished: () -> Unit,
+    onStateChange: (PlayerTransitionState) -> Unit = {}
+) {
+    val currentSize by rememberUpdatedState(windowSize)
+    val isInPipNow by rememberUpdatedState(isInPipMode)
+    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+    val isPortraitNow by rememberUpdatedState(isPortrait)
+    val latestMount by rememberUpdatedState(onRequestMountPlayer)
+    val latestPauseAndReport by rememberUpdatedState(onPauseAndReport)
+    val latestCaptureLastFrame by rememberUpdatedState(onCaptureLastFrame)
+    val latestUnmount by rememberUpdatedState(onStopAndUnmountPlayer)
+    val latestFinish by rememberUpdatedState(onFinished)
+    val latestStateChange by rememberUpdatedState(onStateChange)
+    val clipPath = remember { Path() }
+    val context = LocalContext.current
+
+    // 顶层状态机镜像：把引擎内部 6 阶段 + 截帧结果实时同步给 MainActivity 的 PlayerTransitionState。
+    LaunchedEffect(flight.id) {
+        snapshotFlow { flight.phase to flight.capturedFrame }.collect { (enginePhase, frame) ->
+            val mapped = when (enginePhase) {
+                PlaybackTransitionPhase.EXPANDING,
+                PlaybackTransitionPhase.WAITING_LANDSCAPE -> PlayerTransitionPhase.EXPANDING
+                PlaybackTransitionPhase.PLAYING -> PlayerTransitionPhase.PLAYING
+                PlaybackTransitionPhase.WAITING_PORTRAIT -> PlayerTransitionPhase.WAIT_PORTRAIT
+                PlaybackTransitionPhase.COLLAPSING -> PlayerTransitionPhase.COLLAPSING
+                PlaybackTransitionPhase.IDLE -> PlayerTransitionPhase.IDLE
+            }
+            latestStateChange(
+                PlayerTransitionState(
+                    phase = mapped,
+                    sourceBounds = flight.anchor?.bounds ?: Rect.Zero,
+                    coverUrl = flight.anchor?.imageUrl.orEmpty(),
+                    exitFrameBitmap = if (mapped == PlayerTransitionPhase.WAIT_PORTRAIT || mapped == PlayerTransitionPhase.COLLAPSING) frame else null
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(flight.id) {
+        val savedRotationAnim = setWindowRotationJumpcut(activity)
+        var finishedCleanly = false
+        try {
+            val expandAnchor = flight.anchor
+            val canUseRotate = flight.rotate90 && expandAnchor != null
+            // 1. EXPANDING
+            if (canUseRotate) {
+                flight.phase = PlaybackTransitionPhase.EXPANDING
+                flight.veilAlpha.snapTo(1f)
+                flight.progress.snapTo(0f)
+                coroutineScope {
+                    val animJob = launch {
+                        flight.progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = if (expandAnchor.coverFlight) {
+                                // 封面直连转场：300ms 干脆利落同步驱动位置/尺寸/旋转/圆角；
+                                // 展开期间保持竖屏与海报全清晰，落定后才切横屏，避免系统旋屏黑帧打断动画。
+                                tween(durationMillis = 300, easing = CoverExpandEasing)
+                            } else {
+                                tween(durationMillis = 520, easing = CinemaTransitionEasing)
+                            }
+                        )
+                    }
+                    val watchJob = launch {
+                        snapshotFlow { flight.cancelRequested || isInPipNow }.first { it }
+                        animJob.cancel()
+                    }
+                    animJob.join()
+                    watchJob.cancel()
+                }
+                if (isInPipNow) {
+                    flight.hideUnderlying = true
+                    flight.veilAlpha.snapTo(0f)
+                    if (!flight.playerMounted) {
+                        flight.playerMounted = true
+                        latestMount()
+                    }
+                    flight.phase = PlaybackTransitionPhase.PLAYING
+                } else if (flight.cancelRequested) {
+                    flight.phase = PlaybackTransitionPhase.COLLAPSING
+                    val remainingMs = (flight.progress.value * 300f).toInt().coerceIn(120, 300)
+                    flight.progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = remainingMs, easing = FastOutSlowInEasing)
+                    )
+                    flight.phase = PlaybackTransitionPhase.IDLE
+                    finishedCleanly = true
+                    latestFinish()
+                    return@LaunchedEffect
+                } else {
+                    withFrameNanos { }
+                    flight.hideUnderlying = true
+                    setSystemBarsVisible(activity, visible = false)
+                    flight.veilAlpha.snapTo(1f)
+
+                    // 2. WAITING_LANDSCAPE：等横屏尺寸生效后立即挂载 PlayerScreen，同图交接 3 帧 + 120ms，
+                    // 加载海报与渐进模糊融出全部交给 PlayerScreen 内部承载，保证加载期间控件 100% 可呼出可交互。
+                    flight.phase = PlaybackTransitionPhase.WAITING_LANDSCAPE
+                    activity.requestedOrientation = flight.targetOrientation
+                    withTimeoutOrNull(1000L) {
+                        snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
+                    }
+                    if (!flight.cancelRequested || isInPipNow) {
+                        if (!flight.playerMounted) {
+                            flight.playerMounted = true
+                            latestMount()
+                        }
+                        if (!isInPipNow) {
+                            repeat(3) { withFrameNanos { } }
+                            flight.veilAlpha.animateTo(0f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                        } else {
+                            flight.veilAlpha.snapTo(0f)
+                        }
+                        flight.phase = PlaybackTransitionPhase.PLAYING
+                    }
+                }
+            } else {
+                // 降级非旋转路径（竖屏锁定、跟随系统、已横屏、分屏、无效坐标）：同图无感交接给 PlayerScreen
+                flight.phase = PlaybackTransitionPhase.WAITING_LANDSCAPE
+                flight.progress.snapTo(1f)
+                flight.veilAlpha.snapTo(0f)
+                coroutineScope {
+                    val animJob = launch {
+                        flight.veilAlpha.animateTo(1f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
+                    }
+                    val watchJob = launch {
+                        snapshotFlow { flight.cancelRequested || isInPipNow }.first { it }
+                        animJob.cancel()
+                    }
+                    animJob.join()
+                    watchJob.cancel()
+                }
+                if (flight.cancelRequested && !isInPipNow) {
+                    flight.phase = PlaybackTransitionPhase.COLLAPSING
+                    flight.veilAlpha.animateTo(0f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
+                    flight.phase = PlaybackTransitionPhase.IDLE
+                    finishedCleanly = true
+                    latestFinish()
+                    return@LaunchedEffect
+                }
+                flight.hideUnderlying = true
+                setSystemBarsVisible(activity, visible = false)
+                activity.requestedOrientation = flight.targetOrientation
+                if (flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
+                    flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+                ) {
+                    withTimeoutOrNull(800L) {
+                        snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
+                    }
+                }
+                if (!flight.cancelRequested || isInPipNow) {
+                    if (!flight.playerMounted) {
+                        flight.playerMounted = true
+                        latestMount()
+                    }
+                    if (!isInPipNow) {
+                        repeat(3) { withFrameNanos { } }
+                        flight.veilAlpha.animateTo(0f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                    } else {
+                        flight.veilAlpha.snapTo(0f)
+                    }
+                    flight.phase = PlaybackTransitionPhase.PLAYING
+                }
+            }
+
+            // 3. PLAYING (wait for exit or cancel)
+            if (flight.phase == PlaybackTransitionPhase.PLAYING) {
+                snapshotFlow { flight.exitRequested || flight.cancelRequested }.first { it }
+            }
+
+            // Pause & capture last live video frame BEFORE showing overlay (zero flash-to-black)
+            latestPauseAndReport()
+            flight.collapseStartAngle = com.prism.player.core.player.ExitTransitionAngleLogic
+                .resolveCollapseStartAngle(currentDisplayRotation(activity))
+            // 退出：优先截取当前播放最后一帧（PixelCopy），截帧失败或未出画面时回退封面图。
+            val frozenFrame = if (!isInPipNow && flight.playerMounted) {
+                latestCaptureLastFrame()
+            } else {
+                null
+            }
+            flight.capturedFrame = frozenFrame
+
+            // 4. WAITING_PORTRAIT (seamless full-screen black + frozen frame takeover -> unmount player -> force portrait -> wait isPortrait)
+            flight.phase = PlaybackTransitionPhase.WAITING_PORTRAIT
+            flight.veilAlpha.snapTo(1f)
+            flight.progress.snapTo(1f)
+            if (!isInPipNow) {
+                withFrameNanos { }
+            }
+            if (flight.playerMounted) {
+                flight.playerMounted = false
+                latestUnmount()
+            }
+            setSystemBarsVisible(activity, visible = true)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            if (flight.rotate90 && !activity.isInMultiWindowMode && !isInPipNow) {
+                withTimeoutOrNull(1200L) {
+                    snapshotFlow { isPortraitNow to currentSize }
+                        .first { (portrait, sz) -> portrait && sz.height > sz.width }
+                }
+            }
+            flight.hideUnderlying = false
+            repeat(3) { withFrameNanos { } }
+
+            // 5. COLLAPSING (only start reverse animation AFTER portrait orientation has settled!)
+            flight.phase = PlaybackTransitionPhase.COLLAPSING
+            val anchor = flight.anchor
+            val canReverse90 = flight.rotate90 &&
+                anchor != null &&
+                !activity.isInMultiWindowMode &&
+                !isInPipNow &&
+                isPortraitNow &&
+                currentSize.height > currentSize.width &&
+                abs(currentSize.width - flight.portraitSize.width) <= 64 &&
+                abs(currentSize.height - flight.portraitSize.height) <= 64 &&
+                anchor.bounds.isValidPlaybackAnchor(currentSize)
+
+            if (canReverse90) {
+                flight.veilAlpha.snapTo(1f)
+                flight.progress.snapTo(1f)
+                flight.progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = if (anchor.coverFlight) {
+                        tween(durationMillis = 340, easing = FastOutSlowInEasing)
+                    } else {
+                        tween(durationMillis = 520, easing = CinemaTransitionEasing)
+                    }
+                )
+            } else {
+                flight.progress.snapTo(1f)
+                flight.veilAlpha.animateTo(0f, tween(durationMillis = 200, easing = FastOutSlowInEasing))
+            }
+
+            flight.capturedFrame = null
+            activity.requestedOrientation = if (flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                flight.previousOrientation
+            }
+            flight.phase = PlaybackTransitionPhase.IDLE
+            finishedCleanly = true
+            latestFinish()
+        } finally {
+            flight.capturedFrame = null
+            restoreWindowRotationAnimation(activity, savedRotationAnim)
+            if (!finishedCleanly) {
+                // 无论正常结束、取消还是协程中断，都强制释放转场层与播放器挂载，禁止残留遮挡首页。
+                if (flight.playerMounted) {
+                    flight.playerMounted = false
+                    latestUnmount()
+                }
+                // Cleanup must also run in an already cancelled composition.
+                flight.hideUnderlying = false
+                setSystemBarsVisible(activity, visible = true)
+                activity.requestedOrientation = if (flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else {
+                    flight.previousOrientation
+                }
+                flight.phase = PlaybackTransitionPhase.IDLE
+                latestFinish()
+            }
+        }
+    }
+
+    val phase = flight.phase
+    if (phase == PlaybackTransitionPhase.IDLE || phase == PlaybackTransitionPhase.PLAYING || isInPipMode) {
+        return
+    }
+
+    if (phase == PlaybackTransitionPhase.EXPANDING || phase == PlaybackTransitionPhase.WAITING_LANDSCAPE) {
+        BackHandler { flight.cancelRequested = true }
+    } else {
+        BackHandler { /* block duplicate back presses while collapsing */ }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(flight.id) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            }
+    ) {
+        val density = LocalDensity.current
+        val screenWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val screenHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val rootW = screenWidthPx
+        val rootH = screenHeightPx
+        val anchor = flight.anchor
+        val twilightColor = Color(0xFF0D1119)
+
+        // 无条件预先构建海报 Painter（与卡片/详情页/PlayerScreen 共享精确缓存键，交接零闪断）。
+        val poster = if (anchor != null && anchor.imageUrl.isNotBlank()) {
+            val request = remember(anchor.imageUrl, anchor.imageItemId, anchor.imageType, anchor.imageTag, anchor.imageSizeTier, anchor.placeholderCacheKey) {
+                buildAnchorCoverRequest(context, anchor)
+            }
+            coil.compose.rememberAsyncImagePainter(request)
+        } else null
+
+        if (phase == PlaybackTransitionPhase.WAITING_LANDSCAPE) {
+            val va = flight.veilAlpha.value.coerceIn(0f, 1f)
+            val landscape = screenWidthPx > screenHeightPx
+            val fullMod = if (landscape) Modifier.fillMaxSize() else Modifier.requiredSize(maxHeight, maxWidth)
+
+            // 仅作 3 帧 + 120ms 同图无感交接（与 PlayerScreen 内置海报层像素完全一致）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = va }
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (poster != null) {
+                    Image(
+                        painter = poster,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = fullMod.graphicsLayer {
+                            rotationZ = if (landscape) 0f else if (flight.rotate90) 90f else 0f
+                        }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.24f))
+                )
+            }
+            return@BoxWithConstraints
+        } else if (flight.rotate90 && anchor != null && anchor.coverFlight) {
+            val p = flight.progress.value.coerceIn(0f, 1f)
+            val va = flight.veilAlpha.value.coerceIn(0f, 1f)
+            val exitFrame = flight.capturedFrame
+
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    // 子状态 A2：退出刚触发 / 等待竖屏稳定 -> 全屏纯黑底 + 满屏静止截图（横屏 0°、已竖屏按 collapseStartAngle 稳住，绝不跳帧闪烁！）
+                    phase == PlaybackTransitionPhase.WAITING_PORTRAIT -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val frozenMod = if (!isPortrait) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .requiredSize(this@BoxWithConstraints.maxHeight, this@BoxWithConstraints.maxWidth)
+                                    .graphicsLayer {
+                                        rotationZ = flight.collapseStartAngle
+                                        transformOrigin = TransformOrigin.Center
+                                    }
+                            }
+                            if (exitFrame != null) {
+                                Image(
+                                    bitmap = exitFrame,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = frozenMod
+                                )
+                            } else if (poster != null) {
+                                Image(
+                                    painter = poster,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = frozenMod
+                                )
+                            }
+                        }
+                    }
+
+                    // 子状态 A3：竖屏 EXPANDING / WAIT_PORTRAIT(已竖屏) / COLLAPSING -> 严格居中公式 + requiredSize
+                    else -> {
+                        val isExpanding = phase == PlaybackTransitionPhase.EXPANDING
+                        val scrimAlpha = if (isExpanding) {
+                            smoothStep(p) * 0.96f
+                        } else {
+                            (p * va).coerceIn(0f, 1f)
+                        }
+                        // 全屏底层黑色弥散幕布（随进度平滑变黑 / 收回时淡出露出完整首页或详情页）
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = scrimAlpha))
+                        )
+
+                        val src = anchor.bounds
+                        val startOffsetX = src.center.x - screenWidthPx / 2f
+                        val startOffsetY = src.center.y - screenHeightPx / 2f
+                        val curOffsetX = lerp(startOffsetX, 0f, p)
+                        val curOffsetY = lerp(startOffsetY, 0f, p)
+                        val curW = lerp(src.width, screenHeightPx, p)
+                        val curH = lerp(src.height, screenWidthPx, p)
+                        val cornerDp = (anchor.cornerRadiusDp * (1f - smoothStep((p - .38f) / .62f))).dp
+                        val coverDarkAlpha = if (isExpanding) p * 0.24f else 0f
+                        val activeExitFrame = if (!isExpanding) exitFrame else null
+                        val cardAlpha = when {
+                            isExpanding -> 1f
+                            p < 0.12f -> (p / 0.12f).coerceIn(0f, 1f) * va
+                            else -> va
+                        }
+                        val labelOverlayAlpha = if (isExpanding && !anchor.isCard && anchor.label.isNotBlank()) {
+                            (1f - smoothStep(p / 0.18f)).coerceIn(0f, 1f)
+                        } else 0f
+
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(
+                                    width = with(density) { curW.toDp() },
+                                    height = with(density) { curH.toDp() }
+                                )
+                                .graphicsLayer {
+                                    translationX = curOffsetX
+                                    translationY = curOffsetY
+                                    rotationZ = if (isExpanding) 90f * p else flight.collapseStartAngle * p
+                                    transformOrigin = TransformOrigin.Center
+                                    alpha = cardAlpha
+                                    shape = RoundedCornerShape(cornerDp)
+                                    clip = true
+                                }
+                                .background(if (isExpanding) anchor.surfaceColor else Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (activeExitFrame != null) {
+                                Image(
+                                    bitmap = activeExitFrame,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (poster != null) {
+                                Image(
+                                    painter = poster,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            if (coverDarkAlpha > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = coverDarkAlpha))
+                                )
+                            }
+                            if (labelOverlayAlpha > 0.01f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = labelOverlayAlpha }
+                                        .background(anchor.surfaceColor.copy(alpha = 0.72f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = anchor.contentColor,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = anchor.label,
+                                            color = anchor.contentColor,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        // 分支 B：非封面转场（详情页播放按钮 / 单集卡片 / 降级路径）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val t = flight.progress.value.coerceIn(0f, 1f)
+            val va = flight.veilAlpha.value.coerceIn(0f, 1f)
+            val snap = flight.capturedFrame
+            val isCollapsingFlow = flight.phase == PlaybackTransitionPhase.WAITING_PORTRAIT ||
+                flight.phase == PlaybackTransitionPhase.COLLAPSING
+
+            // Case A: Full-screen holding phase (or degraded non-rotating path)
+            if (t >= 0.999f || !flight.rotate90 || anchor == null) {
+                drawRect(Color.Black.copy(alpha = va))
+                if ((!isCollapsingFlow || snap == null) && poster != null && size.height > size.width) {
+                    rotate(90f, center) {
+                        drawCover(poster, center - Offset(size.height / 2, size.width / 2),
+                            Size(size.height, size.width), .76f * va)
+                    }
+                }
+                if (isCollapsingFlow && snap == null && poster != null && size.width >= size.height) {
+                    drawCover(poster, Offset.Zero, size, .76f * va)
+                }
+                if (isCollapsingFlow && snap != null) {
+                    if (size.width >= size.height) {
+                        drawFittedFrame(snap, Offset.Zero, size, fitToCropFactor = 1f, alpha = va)
+                    } else {
+                        val rotBox = Size(size.height, size.width)
+                        val rotTopLeft = Offset(
+                            (size.width - rotBox.width) * 0.5f,
+                            (size.height - rotBox.height) * 0.5f
+                        )
+                        rotate(degrees = flight.collapseStartAngle, pivot = center) {
+                            drawFittedFrame(snap, rotTopLeft, rotBox, fitToCropFactor = 1f, alpha = va)
+                        }
+                    }
+                }
+                return@Canvas
+            }
+
+            // Case B: Active 90° rotating expand / last-frame reverse collapse
+            val src = anchor.bounds
+            drawRect(Color.Black.copy(alpha = smoothStep(t) * va))
+
+            val pivot = Offset(
+                lerp(src.center.x, size.width * 0.5f, t),
+                lerp(src.center.y, size.height * 0.5f, t)
+            )
+            val boxW = lerp(src.width, size.height + 2f, t)
+            val boxH = lerp(src.height, size.width + 2f, t)
+            val startCornerPx = if (anchor.isCard) anchor.cornerRadiusDp.dp.toPx() else src.height * 0.5f
+            // A capsule keeps its full end caps until the last part of the expansion.
+            val cornerPx = (if (anchor.isCard) startCornerPx else minOf(boxW, boxH) * .5f) *
+                (1f - smoothStep((t - .32f) / .68f))
+            val angle = if (isCollapsingFlow) flight.collapseStartAngle * t else 90f * t
+
+            // Intermediate cinema stage: glass surface (0.00..0.28) -> twilight slate (0.28..0.62) -> pure black (0.62..0.90)
+            val fillColor = when {
+                t < 0.28f -> anchor.surfaceColor
+                t < 0.62f -> androidx.compose.ui.graphics.lerp(
+                    anchor.surfaceColor,
+                    twilightColor,
+                    smoothStep((t - 0.28f) / 0.34f)
+                )
+                else -> androidx.compose.ui.graphics.lerp(
+                    twilightColor,
+                    Color.Black,
+                    smoothStep((t - 0.62f) / 0.28f)
+                )
+            }
+            val edgeAlpha = when {
+                isCollapsingFlow && t < 0.14f -> (t / 0.14f).coerceIn(0f, 1f)
+                !isCollapsingFlow && t < 0.04f -> (t / 0.04f).coerceIn(0f, 1f)
+                else -> 1f
+            } * va
+            val topLeft = pivot - Offset(boxW * 0.5f, boxH * 0.5f)
+            val boxSize = Size(boxW, boxH)
+
+            rotate(degrees = angle, pivot = pivot) {
+                clipPath.reset()
+                clipPath.addRoundRect(
+                    RoundRect(
+                        left = topLeft.x,
+                        top = topLeft.y,
+                        right = topLeft.x + boxW,
+                        bottom = topLeft.y + boxH,
+                        cornerRadius = CornerRadius(cornerPx, cornerPx)
+                    )
+                )
+                clipPath(clipPath) {
+                    drawRect(
+                        color = fillColor.copy(alpha = edgeAlpha),
+                        topLeft = topLeft,
+                        size = boxSize
+                    )
+                    if (poster != null && (!isCollapsingFlow || snap == null)) {
+                        val reveal = if (anchor.isCard) 1f else smoothStep((t - .26f) / .42f)
+                        drawCover(poster, topLeft, boxSize, reveal * edgeAlpha * (1f - .24f * t))
+                    }
+                    if (isCollapsingFlow && snap != null) {
+                        val frameAlpha = smoothStep((t - 0.12f) / 0.32f) * edgeAlpha
+                        if (frameAlpha > 0.005f) {
+                            drawFittedFrame(
+                                frame = snap,
+                                topLeft = topLeft,
+                                boxSize = boxSize,
+                                fitToCropFactor = smoothStep(t),
+                                alpha = frameAlpha
+                            )
+                        }
+                    }
+                    if (t < 0.55f) {
+                        val sheenAlpha = (1f - t / 0.55f) * 0.20f * edgeAlpha
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.White.copy(alpha = sheenAlpha), Color.Transparent),
+                                startY = topLeft.y,
+                                endY = topLeft.y + minOf(boxH * 0.45f, 24.dp.toPx())
+                            ),
+                            topLeft = topLeft,
+                            size = Size(boxW, minOf(boxH * 0.45f, 24.dp.toPx()))
+                        )
+                    }
+                }
+            }
+        }
+
+        if (flight.rotate90 && anchor != null && (!anchor.isCard && anchor.label.isNotBlank() || anchor.isCard)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        val t = flight.progress.value.coerceIn(0f, 1f)
+                        val va = flight.veilAlpha.value.coerceIn(0f, 1f)
+                        val src = anchor.bounds
+                        val isCollapsingFlow = flight.phase == PlaybackTransitionPhase.WAITING_PORTRAIT ||
+                            flight.phase == PlaybackTransitionPhase.COLLAPSING
+                        alpha = (1f - smoothStep((t - 0.14f) / 0.34f)) * va
+                        translationX = lerp(src.center.x, rootW * 0.5f, t) - rootW * 0.5f
+                        translationY = lerp(src.center.y, rootH * 0.5f, t) - rootH * 0.5f
+                        rotationZ = if (isCollapsingFlow) flight.collapseStartAngle * t else 90f * t
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (!anchor.isCard && anchor.label.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = anchor.contentColor,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = anchor.label,
+                            color = anchor.contentColor,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+        }
+    }
+}
