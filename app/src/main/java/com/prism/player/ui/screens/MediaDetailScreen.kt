@@ -2963,67 +2963,11 @@ internal fun MinimalRatingsLine(
 
 @Composable
 private fun RatingBrandIcon(kind: String, numericValue: Double, compact: Boolean = false) {
-    val h = if (compact) 13.dp else 14.5.dp
-    val pillFontSize = if (compact) 8.sp else 8.8.sp
-    val pillLineHeight = if (compact) 8.5.sp else 9.5.sp
-
-    @Composable
-    fun TextRatingPill(text: String, bg: Color, fg: Color, desc: String) {
-        Box(
-            modifier = Modifier
-                .height(h)
-                .clip(RoundedCornerShape(3.5.dp))
-                .background(bg)
-                .padding(horizontal = 4.dp)
-                .semantics { contentDescription = desc },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = text,
-                color = fg,
-                fontSize = pillFontSize,
-                lineHeight = pillLineHeight,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                style = androidx.compose.ui.text.TextStyle(
-                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-                        alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                        trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
-                    )
-                )
-            )
-        }
-    }
-
-    when (kind) {
-        "douban" -> TextRatingPill("豆", Color(0xFF00B51D), Color.White, "豆瓣评分")
-        "tmdb" -> TextRatingPill("TMDB", Color(0xFF01B4E4), Color.White, "TMDB 评分")
-        "imdb" -> TextRatingPill("IMDb", Color(0xFFF5C518), Color(0xFF111827), "IMDb 评分")
-        "tomatoes" -> TextRatingPill(
-            "RT",
-            if (numericValue >= 60.0) Color(0xFFFA320A) else Color(0xFF3FA13D),
-            Color.White,
-            "烂番茄影评人"
-        )
-        "popcorn" -> TextRatingPill(
-            "AUD",
-            if (numericValue >= 60.0) Color(0xFFF59E0B) else Color(0xFF64748B),
-            Color.White,
-            "烂番茄观众"
-        )
-        "trakt" -> TextRatingPill("Trakt", Color(0xFFED1C24), Color.White, "Trakt 评分")
-        "mc" -> TextRatingPill("MC", Color(0xFF1F2937), Color(0xFF66CC33), "Metacritic 评分")
-        "letterboxd" -> TextRatingPill("LB", Color(0xFF202830), Color.White, "Letterboxd 评分")
-        else -> {
-            Icon(
-                imageVector = Icons.Rounded.Star,
-                contentDescription = "媒体库评分",
-                tint = Color(0xFFF5B400),
-                modifier = Modifier.size(h)
-            )
-        }
-    }
+    com.prism.player.ui.components.OriginalRatingBrandIcon(
+        kind = kind,
+        numericValue = numericValue,
+        compact = compact
+    )
 }
 
 @Composable
