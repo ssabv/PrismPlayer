@@ -144,9 +144,17 @@ jobs:
           SHA256="$(awk '{print $1}' "release_out/${APK_NAME}.sha256")"
           SIZE_BYTES="$(wc -c < "release_out/${APK_NAME}" | tr -d ' ')"
 
-          cat > release_out/release_notes.md <<EOF
-          ## PrismPlayer ${TAG}
-
+          NOTES_FILE="release-notes/${TAG}.md"
+          {
+            echo "## PrismPlayer ${TAG}"
+            echo
+            if [[ -s "$NOTES_FILE" ]]; then
+              echo "### 更新内容"
+              cat "$NOTES_FILE"
+              echo
+            fi
+            cat <<EOF
+          ### 版本信息
           - **版本 / versionName**: \`${VERSION_NAME}\`
           - **构建号 / versionCode**: \`${VERSION_CODE}\`
           - **架构 / ABI**: \`arm64-v8a\`
@@ -160,6 +168,7 @@ jobs:
           - 若此前在设备上安装过本地测试签名包，因签名证书不同，首次切换需先备份配置后卸载旧包再安装。
           - 开源许可：GPL-3.0-or-later（详见仓库 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`）。
           EOF
+          } > release_out/release_notes.md
 
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
