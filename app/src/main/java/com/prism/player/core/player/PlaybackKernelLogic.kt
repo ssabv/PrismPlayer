@@ -1766,7 +1766,9 @@ object PlayerBadgeLogic {
         val a = "$activeAudioCodec $defaultAudioCodecHint $specLine".lowercase(Locale.US)
 
         val resolution = when {
+            videoWidth >= 7200 || videoHeight >= 4000 || s.contains("8k") || s.contains("4320p") -> "8K"
             videoWidth >= 3600 || videoHeight >= 2000 || s.contains("4k") || s.contains("2160") -> "4K"
+            videoWidth >= 2500 || videoHeight >= 1400 || s.contains("1440p") -> "1440P"
             videoWidth >= 1800 || videoHeight >= 1000 || s.contains("1080") -> "1080P"
             videoWidth >= 1150 || videoHeight >= 680 || s.contains("720") -> "720P"
             videoHeight in 1..576 || s.contains("480") -> "480P"
@@ -1785,6 +1787,10 @@ object PlayerBadgeLogic {
 
         val videoCodec = when {
             s.contains("av1") || s.contains("av01") -> "AV1"
+            s.contains("vp9") -> "VP9"
+            s.contains("vp8") -> "VP8"
+            s.contains("mpeg2") || s.contains("mpeg-2") -> "MPEG-2"
+            s.contains("vc-1") || s.contains("vc1") -> "VC-1"
             s.contains("hevc") || s.contains("h.265") || s.contains("h265") || s.contains("x265") -> "HEVC"
             s.contains("h.264") || s.contains("h264") || s.contains("avc") || s.contains("x264") -> "AVC"
             else -> null
@@ -1802,6 +1808,10 @@ object PlayerBadgeLogic {
             a.contains("flac") -> "FLAC"
             a.contains("opus") -> "OPUS"
             a.contains("aac") || a.contains("mp4a") -> "AAC"
+            a.contains("alac") -> "ALAC"
+            a.contains("pcm") -> "PCM"
+            a.contains("vorbis") -> "Vorbis"
+            a.contains("mp3") -> "MP3"
             else -> null
         }
 

@@ -55,7 +55,7 @@ class MediaServerStore(context: Context) {
     private val recencyPrefs = appContext.getSharedPreferences("prism_resume_recency", Context.MODE_PRIVATE)
     private val browsePrefs = appContext.getSharedPreferences("prism_browse_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val repo = ServerRepository(appContext)
+    private val repo = ServerSessions.repo
     val client = MediaServerClient()
     private var activePlaySessionId: String? = null
     private var activeSessionItemKey: String? = null
@@ -196,8 +196,15 @@ class MediaServerStore(context: Context) {
         HomeSnapshotCache.clearAll(appContext)
     }
 
+    private val verifying = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     suspend fun verifyServerEdit(config: MediaServerConfig, password: String): MediaServerConfig {
-        val login = client.authenticate(config.baseUrl, config.protocol, config.name, config.username, password)
+        check(verifying.add(config.id)) { "正在验证此服务器" }
+        val login = try {
+            client.authenticate(config.baseUrl, config.protocol, config.name, config.username, password, config.id)
+        } finally {
+            verifying.remove(config.id)
+        }
         require(config.publicServerId.isBlank() || config.publicServerId == login.publicServerId)
         return config.copy(baseUrl = login.baseUrl, username = login.username, userId = login.userId,
             accessToken = login.accessToken, publicServerId = login.publicServerId, activeLineIndex = 0)
@@ -229,8 +236,8 @@ class MediaServerStore(context: Context) {
     }
 
     /** 模块四：保存服务器编辑（名称 / 多线路 / STRM 与 302 设置），并在当前使用中时刷新首页数据与测速。 */
-    fun updateServer(server: MediaServerConfig) {
-        repo.upsert(server, setActive = false)
+    fun updateServer(server: MediaServerConfig, verified: Boolean = false) {
+        repo.upsert(server, replaceSession = verified)
         if (repo.activeServerId.value == server.id) {
             refreshActiveServer()
         }
@@ -317,6 +324,7 @@ class MediaServerStore(context: Context) {
             _heroItems.value = emptyList()
             return
         }
+        if (server.accessToken.isBlank()) return
         if (forceRefreshHero && _homePullRefreshing.value) return
         if (forceRefreshHero) _homePullRefreshing.value = true
         scope.launch {
@@ -350,7 +358,7 @@ class MediaServerStore(context: Context) {
                     async { client.fetchShelfItems(updated, view, limit = 12) }
                 }.awaitAll().filter { it.items.isNotEmpty() }
 
-                if (repo.activeServerId.value != updated.id) return@runCatching
+                if (repo.activeServerId.value != updated.id || repo.servers.value.none { it.id == updated.id && it.accessToken == updated.accessToken }) return@runCatching
                 _views.value = fetchedViews
                 _nextUpItems.value = newNextUp
                 // Diff before emitting so unchanged sections never flicker or recompose!

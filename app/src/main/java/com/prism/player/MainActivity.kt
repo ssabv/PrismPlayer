@@ -606,7 +606,7 @@ private fun PrismApp(
     var showSearchDialog by remember { mutableStateOf(false) }
     val checkUpdate = com.prism.player.ui.screens.rememberReleaseCheck(
         visible = !isPlayerOrTransitionActive && detailEntries.isEmpty() && !inPipMode,
-        auto = selectedTab == PrismTab.LIBRARY && !showSearchDialog
+        auto = !showSearchDialog
     )
     var showDownloadsScreen by remember { mutableStateOf(false) }
     val enqueueDownloadItem: (MediaItem, MediaServerConfig?, String?) -> Unit = { item, explicitServer, preferredMsId ->
@@ -1195,7 +1195,7 @@ private fun PrismApp(
                                 onDone(res.isSuccess)
                             }
                         },
-                        onUpdateServer = { serverStore.updateServer(it) },
+                        onUpdateServer = { config, verified -> serverStore.updateServer(config, verified) },
                         onRemoveServer = { serverStore.removeServer(it) },
                         onPinServer = { serverStore.pinServerToTop(it) },
                         onTestServerLine = { lineUrl -> serverStore.testServerLine(lineUrl) },
@@ -1322,7 +1322,9 @@ private fun PrismApp(
                     server = activeServer,
                     toggleFavorite = serverStore::toggleHomeItemFavorite,
                     togglePlayed = serverStore::toggleHomeItemPlayed,
-                    playItem = { playServerItem(it, null, null) },
+                    playItem = { item, anchor ->
+                        launchPlaybackFromDetail(item, servers.firstOrNull { it.id == item.serverId }, null, anchor)
+                    },
                     view = bv,
                     items = browseItems,
                     totalCount = browseTotalCount,

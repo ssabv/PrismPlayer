@@ -448,6 +448,7 @@ fun MediaDetailScreen(
             activeStreams.joinToString(" ") { "${it.displayTitle} ${it.codec.orEmpty()} ${it.channels.orEmpty()}" }
         ).joinToString(" ").uppercase(Locale.US)
 
+        val mono = activeBadgePack.id == BadgePackManager.MONO_VECTOR_PACK_ID
         val rawBadges = buildList {
             activeSpecs?.resolutionLabel?.let { add(it) }
             activeSpecs?.hdrLabel?.let { add(it) }
@@ -460,7 +461,7 @@ fun MediaDetailScreen(
                     else -> null
                 }
             }
-            depth?.takeIf { it >= 10 }?.let { add("${it}bit") }
+            depth?.takeIf { it >= 10 || (mono && it == 8) }?.let { add("${it}bit") }
             activeSpecs?.videoCodecLabel?.takeIf { it.isNotBlank() }?.let { codec ->
                 val norm = when (codec.uppercase(Locale.US)) {
                     "H265", "H.265", "X265" -> "HEVC"
@@ -475,8 +476,14 @@ fun MediaDetailScreen(
                 .joinToString(" ").uppercase(Locale.US)
             if ("ATMOS" in audioText || "ATMOS" in source) add("Atmos")
             if ("TRUEHD" in audioText) add("TrueHD")
-            if ("DTS-HD" in audioText || "DTSHD" in audioText || "DTS:X" in audioText) add("DTS-HD")
-            else if ("DTS" in audioText) add("DTS")
+            when {
+                mono && ("DTS:X" in audioText || "DTS-X" in audioText) -> add("DTS:X")
+                mono && ("DTS-HD MA" in audioText || "DTSHDMA" in audioText || "MASTER AUDIO" in audioText) -> add("DTS-HD MA")
+                mono && "DTS-HD HR" in audioText -> add("DTS-HD HR")
+                mono && "DTS-ES" in audioText -> add("DTS-ES")
+                "DTS-HD" in audioText || "DTSHD" in audioText || "DTS:X" in audioText -> add("DTS-HD")
+                "DTS" in audioText -> add("DTS")
+            }
             if ("EAC3" in audioText || "E-AC-3" in audioText || "EC-3" in audioText || "EC3" in audioText ||
                 "DDP" in audioText || "DOLBY DIGITAL+" in audioText || "DOLBY DIGITAL PLUS" in audioText) {
                 add("Dolby Digital+")
@@ -486,22 +493,35 @@ fun MediaDetailScreen(
             if ("FLAC" in audioText) add("FLAC")
             if ("AAC" in audioText) add("AAC")
             if ("OPUS" in audioText) add("OPUS")
+            if (mono) {
+                audioStreams.mapNotNull { it.codec }.map { com.prism.player.core.metadata.MonoSpecs.label(it) }
+                    .filter { it in setOf("PCM", "MP3", "Vorbis", "ALAC") }.forEach { add(it) }
+            }
             // 声道布局（优先取最高声道）
             val chText = (listOfNotNull(activeSpecs?.audioLabel) +
                 audioStreams.flatMap { listOfNotNull(it.channels, it.displayTitle) })
                 .joinToString(" ").uppercase(Locale.US)
             when {
                 "7.1" in chText -> add("7.1")
+                mono && "6.1" in chText -> add("6.1")
                 "5.1" in chText -> add("5.1")
+                mono && "5.0" in chText -> add("5.0")
+                mono && "4.0" in chText -> add("4.0")
                 "2.0" in chText || "STEREO" in chText -> add("2.0")
+                mono && ("1.0" in chText || "MONO" in chText) -> add("1.0")
             }
             if ("REMUX" in source) add("REMUX")
             if ("BLURAY" in source || "BLU-RAY" in source || activeSpecs?.isIso == true) add("Blu-ray")
             if ("WEB-DL" in source || "WEBDL" in source) add("WEB-DL")
-            // 封装容器属于杂项：仅当当前自定义图标包内有对应图片图标时才展示，避免无图杂项混排
+            if (mono) {
+                if ("WEBRIP" in source || "WEB-RIP" in source) add("WEBRip")
+                if ("HDTV" in source) add("HDTV")
+                if ("DVDRIP" in source || "DVD-RIP" in source) add("DVDRip")
+                else if ("VIDEO_TS" in source) add("DVD")
+            }
             val container = activeSpecs?.container?.uppercase(Locale.US)
             if (container != null && container in setOf("ISO", "MKV", "MP4", "M2TS")) {
-                if (container == "ISO" || (isCustomIconPack && BadgePackManager.hasIconRule(activeBadgePack, container))) {
+                if (mono || container == "ISO" || (isCustomIconPack && BadgePackManager.hasIconRule(activeBadgePack, container))) {
                     add(container)
                 }
             }
@@ -1044,16 +1064,16 @@ fun MediaDetailScreen(
                                                 isCard = false,
                                                 cornerRadiusDp = 24f,
                                                 label = ctaLabel,
-                                                surfaceColor = if (isDark) Color(0xFF1A202C) else Color(0xFFE4EAF4),
-                                                contentColor = playBtnFg,
+                                                surfaceColor = Color(0xFF101318),
+                                                contentColor = Color.White,
                                                 coverFlight = true,
                                                 imageUrl = fallbackSeriesBackdrop,
                                                 imageItemId = item.id,
                                                 imageType = if (hasDetailBackdrop) "backdrop" else "primary",
                                                 imageTag = if (hasDetailBackdrop) item.backdropTag else item.primaryTag,
-                                                imageSizeTier = if (hasDetailBackdrop) "w1080" else "w360",
+                                                imageSizeTier = if (hasDetailBackdrop) "w1600" else "w600",
                                                 placeholderCacheKey = if (hasDetailBackdrop && item.primaryUrl.isNotBlank()) {
-                                                    ImageCacheHelper.cacheKey(item.id, "primary", item.primaryTag, "w360")
+                                                    ImageCacheHelper.cacheKey(item.id, "primary", item.primaryTag, "w600")
                                                 } else null
                                             )
                                         }
@@ -3098,7 +3118,7 @@ private fun VersionTile(
         buildList {
             (v.techSpecs.resolutionLabel ?: versionBucketLabel(v)).takeIf { it.isNotBlank() }?.let { add(it) }
             v.techSpecs.hdrLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-            if ((v.techSpecs.bitDepth ?: 0) >= 10) add("10bit")
+            v.techSpecs.bitDepth?.takeIf { it >= 10 }?.let { add("${it}bit") }
             v.techSpecs.videoCodecLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
             v.techSpecs.audioLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
         }.distinct().filter { tag ->

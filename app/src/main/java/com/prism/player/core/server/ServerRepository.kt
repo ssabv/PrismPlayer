@@ -26,9 +26,10 @@ class ServerRepository(context: Context) {
     private val _activeServerId = MutableStateFlow(prefs.getString("active_id", null) ?: _servers.value.firstOrNull()?.id)
     val activeServerId: StateFlow<String?> = _activeServerId.asStateFlow()
 
-    fun upsert(server: MediaServerConfig, setActive: Boolean = false) {
+    fun upsert(server: MediaServerConfig, setActive: Boolean = false, replaceSession: Boolean = false) {
         // 原地替换保持列表顺序稳定；选中、测速、刷新、编辑均不打乱排序（仅 pinToTop 调整顺序）
         val idx = _servers.value.indexOfFirst { it.id == server.id }
+        if (idx >= 0 && !replaceSession && _servers.value[idx].accessToken != server.accessToken) return
         val next = if (idx >= 0) {
             _servers.value.toMutableList().apply { this[idx] = server }
         } else {

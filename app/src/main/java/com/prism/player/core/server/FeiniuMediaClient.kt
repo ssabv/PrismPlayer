@@ -10,11 +10,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -23,27 +20,6 @@ import kotlin.random.Random
  * 支持 /v/api/v1/user/loginByPassword?channel=v2（SHA-256）与旧版 /v/api/v1/login 自动回退，
  * 实现 authx MD5 签名、媒体库浏览、继续观看、剧集分季、详情、原画流直连与播放进度上报。
  */
-object FeiniuAuthRegistry {
-    private val hostTokens = ConcurrentHashMap<String, String>()
-
-    fun register(baseUrl: String, token: String) {
-        if (token.isBlank()) return
-        hostKey(baseUrl)?.let { hostTokens[it] = token }
-    }
-
-    fun tokenForUrl(url: String): String? {
-        val key = hostKey(url) ?: return null
-        return hostTokens[key]
-    }
-
-    private fun hostKey(url: String): String? = runCatching {
-        val u = URI(url)
-        val host = u.host?.lowercase() ?: return@runCatching null
-        val port = if (u.port > 0) u.port else if (u.scheme.equals("https", true)) 443 else 80
-        "$host:$port"
-    }.getOrNull()
-}
-
 class FeiniuMediaClient(
     private val httpClient: OkHttpClient
 ) {
@@ -92,12 +68,21 @@ class FeiniuMediaClient(
             return if (norm.endsWith("/v", ignoreCase = true)) norm else "$norm/v"
         }
 
-        fun buildImageUrl(baseUrl: String, imgPath: String?): String {
+        fun buildImageUrl(baseUrl: String, imgPath: String?, account: String): String {
             if (imgPath.isNullOrBlank()) return ""
-            if (imgPath.startsWith("http://", true) || imgPath.startsWith("https://", true)) return imgPath
+            if (imgPath.startsWith("http://", true) || imgPath.startsWith("https://", true)) return imgPath.substringBefore("#") + "#prism-account=$account"
             val clean = if (imgPath.startsWith("/")) imgPath else "/$imgPath"
-            return "${apiRoot(baseUrl)}/api/v1/sys/img$clean"
+            return "${apiRoot(baseUrl)}/api/v1/sys/img$clean#prism-account=$account"
         }
+    }
+
+    private fun executeApi(
+        server: MediaServerConfig, endpoint: String, method: String = "GET",
+        queryParams: Map<String, String>? = null, bodyJson: String? = null
+    ): JSONObject? {
+        if (server.accessToken.isBlank()) return null
+        return executeApi(server.effectiveBaseUrl(), server.accessToken, endpoint, method, queryParams,
+            bodyJson, account = server.id, deviceId = ServerSessions.identity.id(server.id, server.username))
     }
 
     private fun executeApi(
@@ -107,7 +92,9 @@ class FeiniuMediaClient(
         method: String = "GET",
         queryParams: Map<String, String>? = null,
         bodyJson: String? = null,
-        useProbeTimeout: Boolean = false
+        useProbeTimeout: Boolean = false,
+        account: String? = null,
+        deviceId: String? = null
     ): JSONObject? {
         val root = apiRoot(baseUrl)
         val ep = if (endpoint.startsWith("/")) endpoint else "/$endpoint"
@@ -132,13 +119,19 @@ class FeiniuMediaClient(
             apiPath.contains("?") -> apiPath.substringAfter("?")
             else -> ""
         }
-        val authx = computeAuthx(signPath, signPayload)
+        val authx = try {
+            computeAuthx(signPath, signPayload)
+        } catch (missing: IllegalStateException) {
+            if (account == null && deviceId != null) throw missing
+            return null
+        }
         val reqBuilder = Request.Builder()
             .url(fullUrl)
             .header("User-Agent", "PrismPlayer/Android")
             .header("X-Trim-Client", CLIENT_HEADER)
             .header("X-Trim-Client-Version", CLIENT_VERSION)
             .header("authx", authx)
+        if (deviceId != null) reqBuilder.header("X-Trim-Device-Id", deviceId)
         if (token.isNotBlank()) {
             reqBuilder.header("Authorization", token)
         }
@@ -149,13 +142,22 @@ class FeiniuMediaClient(
         }
         val cli = if (useProbeTimeout) probeClient else httpClient
         return runCatching {
-            cli.newCall(reqBuilder.build()).execute().use { resp ->
+            val request = reqBuilder.build()
+            cli.newCall(request).execute().use { resp ->
+                if (resp.code == 401 && resp.request.url == request.url) return@use JSONObject().put("code", 401)
                 if (!resp.isSuccessful) return@use null
                 val txt = resp.body?.string().orEmpty()
                 if (txt.isBlank()) return@use null
-                JSONObject(txt)
+                JSONObject(txt).also {
+                    if (resp.request.url != request.url && it.optInt("code") == 401) return@use null
+                }
             }
-        }.getOrNull()
+        }.getOrNull()?.also {
+            if (it.optInt("code") == 401) {
+                if (account == null && deviceId != null) error("飞牛影视登录失败，请检查账号和密码")
+                if (account != null) ServerSessions.reject(account, token)
+            }
+        }
     }
 
     suspend fun probeLatency(rawBaseUrl: String): Long? = withContext(Dispatchers.IO) {
@@ -172,18 +174,22 @@ class FeiniuMediaClient(
         rawBaseUrl: String,
         displayName: String,
         username: String,
-        password: String
+        password: String,
+        serverId: String
     ): MediaServerConfig = withContext(Dispatchers.IO) {
         val workingBase = normalizeHost(rawBaseUrl)
         val user = username.trim()
+        val deviceId = ServerSessions.identity.id(serverId, user)
 
         // 1. 优先尝试新版 v2 登录（SHA-256 密码摘要）
         val v2Body = JSONObject().apply {
             put("username", user)
             put("password", sha256Hex(password))
             put("app_name", "trimemedia-web")
+            put("device_id", deviceId)
+            put("device_name", ServerSessions.identity.device)
         }.toString()
-        var loginResp = executeApi(workingBase, "", "/user/loginByPassword?channel=v2", "POST", bodyJson = v2Body)
+        var loginResp = executeApi(workingBase, "", "/user/loginByPassword?channel=v2", "POST", bodyJson = v2Body, deviceId = deviceId)
         var token = loginResp?.takeIf { it.optInt("code", -1) == 0 }?.optJSONObject("data")?.optString("token").orEmpty()
 
         // 2. 回退旧版 /v/api/v1/login
@@ -192,8 +198,10 @@ class FeiniuMediaClient(
                 put("username", user)
                 put("password", password)
                 put("app_name", "trimemedia-web")
+                put("device_id", deviceId)
+                put("device_name", ServerSessions.identity.device)
             }.toString()
-            loginResp = executeApi(workingBase, "", "/login", "POST", bodyJson = v1Body)
+            loginResp = executeApi(workingBase, "", "/login", "POST", bodyJson = v1Body, deviceId = deviceId)
             token = loginResp?.takeIf { it.optInt("code", -1) == 0 }?.optJSONObject("data")?.optString("token").orEmpty()
         }
 
@@ -202,14 +210,13 @@ class FeiniuMediaClient(
             throw IllegalStateException("飞牛影视登录失败：$errMsg")
         }
 
-        FeiniuAuthRegistry.register(workingBase, token)
 
-        val userInfo = executeApi(workingBase, token, "/user/info", "GET")?.optJSONObject("data")
+        val userInfo = executeApi(workingBase, token, "/user/info", "GET", deviceId = deviceId)?.optJSONObject("data")
         val userGuid = userInfo?.optString("guid").orEmpty().ifBlank { user }
         val finalName = displayName.trim().ifBlank { "飞牛影视" }
 
         MediaServerConfig(
-            id = UUID.randomUUID().toString(),
+            id = serverId,
             name = finalName,
             publicServerId = "feiniu_${md5Hex(apiRoot(workingBase)).take(12)}",
             protocol = ServerProtocol.FEINIU,
@@ -221,9 +228,8 @@ class FeiniuMediaClient(
     }
 
     suspend fun pingAndStats(original: MediaServerConfig): MediaServerConfig = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(original.effectiveBaseUrl(), original.accessToken)
         val ping = probeLatency(original.effectiveBaseUrl()) ?: com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE
-        val sumData = executeApi(original.effectiveBaseUrl(), original.accessToken, "/mediadb/sum", "GET")
+        val sumData = executeApi(original, "/mediadb/sum", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 }
             ?.optJSONObject("data")
         original.copy(
@@ -234,11 +240,10 @@ class FeiniuMediaClient(
     }
 
     suspend fun fetchViews(server: MediaServerConfig): List<MediaLibraryView> = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
         val base = server.effectiveBaseUrl()
-        val resp = executeApi(base, server.accessToken, "/mediadb/list", "GET")
+        val resp = executeApi(server, "/mediadb/list", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 }
-            ?: executeApi(base, server.accessToken, "/mdb/list", "GET")
+            ?: executeApi(server, "/mdb/list", "GET")
                 ?.takeIf { it.optInt("code", -1) == 0 }
             ?: return@withContext emptyList()
         val arr = resp.optJSONArray("data") ?: return@withContext emptyList()
@@ -262,7 +267,7 @@ class FeiniuMediaClient(
                     id = guid,
                     name = name,
                     collectionType = collectionType,
-                    imageUrl = buildImageUrl(base, firstPoster)
+                    imageUrl = buildImageUrl(base, firstPoster, server.id)
                 )
             )
         }
@@ -270,8 +275,7 @@ class FeiniuMediaClient(
     }
 
     suspend fun fetchResumeItems(server: MediaServerConfig, limit: Int = 24): List<MediaItem> = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/play/list", "GET")
+        val resp = executeApi(server, "/play/list", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext emptyList()
         val arr = resp.optJSONArray("data") ?: return@withContext emptyList()
         val out = ArrayList<MediaItem>(minOf(arr.length(), limit))
@@ -289,7 +293,6 @@ class FeiniuMediaClient(
         limit: Int = 40,
         startIndex: Int = 0
     ): PagedMediaResult = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
         val pageSize = limit.coerceIn(1, 200)
         val page = (startIndex / pageSize) + 1
         val body = JSONObject().apply {
@@ -306,7 +309,7 @@ class FeiniuMediaClient(
             put("page_size", pageSize)
             put("exclude_grouped_video", 1)
         }.toString()
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/item/list", "POST", bodyJson = body)
+        val resp = executeApi(server, "/item/list", "POST", bodyJson = body)
             ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext PagedMediaResult(emptyList(), 0)
         val data = resp.optJSONObject("data") ?: return@withContext PagedMediaResult(emptyList(), 0)
         val arr = data.optJSONArray("list") ?: JSONArray()
@@ -320,16 +323,14 @@ class FeiniuMediaClient(
     }
 
     suspend fun fetchItemDetail(server: MediaServerConfig, itemId: String): MediaItem? = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/item/$itemId", "GET")
+        val resp = executeApi(server, "/item/$itemId", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext null
         val data = resp.optJSONObject("data") ?: return@withContext null
         parseItem(server, data)
     }
 
     suspend fun fetchSeasons(server: MediaServerConfig, seriesId: String): List<MediaSeason> = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/season/list/$seriesId", "GET")
+        val resp = executeApi(server, "/season/list/$seriesId", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext emptyList()
         val arr = resp.optJSONArray("data") ?: return@withContext emptyList()
         val out = ArrayList<MediaSeason>(arr.length())
@@ -346,11 +347,10 @@ class FeiniuMediaClient(
     }
 
     suspend fun fetchEpisodes(server: MediaServerConfig, seriesId: String, seasonId: String?): List<MediaItem> = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
         val targetSeasonId = seasonId?.takeIf { it.isNotBlank() }
             ?: fetchSeasons(server, seriesId).firstOrNull()?.id
             ?: return@withContext emptyList()
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/episode/list/$targetSeasonId", "GET")
+        val resp = executeApi(server, "/episode/list/$targetSeasonId", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext emptyList()
         val arr = resp.optJSONArray("data") ?: return@withContext emptyList()
         val out = ArrayList<MediaItem>(arr.length())
@@ -362,8 +362,7 @@ class FeiniuMediaClient(
     }
 
     suspend fun search(server: MediaServerConfig, query: String, strict: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
-        val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/search/list", "GET", queryParams = mapOf("q" to query.trim()))
+        val resp = executeApi(server, "/search/list", "GET", queryParams = mapOf("q" to query.trim()))
             ?.takeIf { it.optInt("code", -1) == 0 } ?: if (strict) error("搜索请求失败") else return@withContext emptyList()
         val arr = resp.optJSONArray("data") ?: if (strict) error("搜索响应异常") else return@withContext emptyList()
         val out = ArrayList<MediaItem>(arr.length())
@@ -375,10 +374,9 @@ class FeiniuMediaClient(
     }
 
     suspend fun resolvePlaySource(server: MediaServerConfig, item: MediaItem): MediaSource = withContext(Dispatchers.IO) {
-        FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
         val base = server.effectiveBaseUrl()
         val infoBody = JSONObject().apply { put("item_guid", item.id) }.toString()
-        val infoResp = executeApi(base, server.accessToken, "/play/info", "POST", bodyJson = infoBody)
+        val infoResp = executeApi(server, "/play/info", "POST", bodyJson = infoBody)
             ?.takeIf { it.optInt("code", -1) == 0 }
             ?.optJSONObject("data")
 
@@ -418,9 +416,12 @@ class FeiniuMediaClient(
     suspend fun fetchNativePlayInfoRaw(baseUrl: String, accessToken: String, itemGuid: String): String? =
         withContext(Dispatchers.IO) {
             if (baseUrl.isBlank() || itemGuid.isBlank()) return@withContext null
-            FeiniuAuthRegistry.register(baseUrl, accessToken)
             val body = JSONObject().put("item_guid", itemGuid).toString()
-            executeApi(baseUrl, accessToken, "/play/info", "POST", bodyJson = body)?.toString()
+            val server = ServerSessions.repo.servers.value.singleOrNull {
+                it.protocol == ServerProtocol.FEINIU && it.accessToken == accessToken &&
+                    it.allLines().any { line -> apiRoot(line) == apiRoot(baseUrl) }
+            } ?: return@withContext null
+            executeApi(server, "/play/info", "POST", bodyJson = body)?.toString()
         }
 
     suspend fun reportProgress(server: MediaServerConfig, itemId: String, mediaSourceId: String?, positionMs: Long, durationMs: Long) {
@@ -431,7 +432,7 @@ class FeiniuMediaClient(
                 put("ts", (positionMs / 1000L).coerceAtLeast(0L))
                 if (durationMs > 0L) put("duration", durationMs / 1000L)
             }.toString()
-            executeApi(server.effectiveBaseUrl(), server.accessToken, "/play/record", "POST", bodyJson = body)
+            executeApi(server, "/play/record", "POST", bodyJson = body)
         }
     }
 
@@ -440,8 +441,7 @@ class FeiniuMediaClient(
             runCatching {
                 val body = JSONObject().put("item_guid", itemId).toString()
                 val resp = executeApi(
-                    server.effectiveBaseUrl(),
-                    server.accessToken,
+                server,
                     "/watched",
                     if (played) "POST" else "DELETE",
                     bodyJson = body
@@ -466,8 +466,8 @@ class FeiniuMediaClient(
         val tvTitle = o.optString("tv_title").takeIf { it.isNotBlank() }
         val rawPoster = o.optString("poster").ifBlank { o.optString("posters") }
         val rawBackdrop = o.optString("backdrops").ifBlank { o.optString("backdrop") }
-        val primaryUrl = buildImageUrl(base, rawPoster)
-        val backdropUrl = buildImageUrl(base, rawBackdrop).ifBlank { primaryUrl }
+        val primaryUrl = buildImageUrl(base, rawPoster, server.id)
+        val backdropUrl = buildImageUrl(base, rawBackdrop, server.id).ifBlank { primaryUrl }
         val release = o.optString("release_date").ifBlank { o.optString("air_date") }
         val year = release.take(4).toIntOrNull()
         val vote = o.optString("vote_average").toDoubleOrNull()?.takeIf { it > 0.0 }

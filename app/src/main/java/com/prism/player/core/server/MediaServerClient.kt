@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 class MediaServerClient {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .addInterceptor(SessionInterceptor(ServerSessions::reject))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -33,16 +34,8 @@ class MediaServerClient {
         return u
     }
 
-    private fun authHeaderValue(token: String? = null): String {
-        val base = "MediaBrowser Client=\"Prism\", Device=\"Android\", DeviceId=\"prism-android\", Version=\"0.4.0\""
-        return if (!token.isNullOrBlank()) "$base, Token=\"$token\"" else base
-    }
-
-    private fun applyAuth(builder: Request.Builder, server: MediaServerConfig) {
-        val headerName = if (server.protocol == ServerProtocol.EMBY) "X-Emby-Authorization" else "Authorization"
-        builder.header(headerName, authHeaderValue(server.accessToken))
-        builder.header("X-Emby-Token", server.accessToken)
-    }
+    private fun applyAuth(builder: Request.Builder, server: MediaServerConfig) =
+        ServerSessions.authorize(builder, server)
 
     private fun imageUrl(
         server: MediaServerConfig,
@@ -79,10 +72,11 @@ class MediaServerClient {
         protocol: ServerProtocol,
         displayName: String,
         username: String,
-        password: String
+        password: String,
+        serverId: String = UUID.randomUUID().toString()
     ): MediaServerConfig = withContext(Dispatchers.IO) {
         if (protocol == ServerProtocol.FEINIU) {
-            return@withContext feiniuClient.authenticate(rawBaseUrl, displayName, username, password)
+            return@withContext feiniuClient.authenticate(rawBaseUrl, displayName, username, password, serverId)
         }
         val initialBaseUrl = normalizeBaseUrl(rawBaseUrl)
         val bodyJson = JSONObject().apply {
@@ -94,7 +88,7 @@ class MediaServerClient {
         fun executeAuth(base: String): Pair<Int, String> {
             val req = Request.Builder()
                 .url("$base/Users/AuthenticateByName")
-                .header(authHeaderName, authHeaderValue())
+                .header(authHeaderName, ServerSessions.identity.header(serverId, username))
                 .post(bodyJson.toRequestBody(jsonType))
                 .build()
             return client.newCall(req).execute().use { resp ->
@@ -116,16 +110,17 @@ class MediaServerClient {
         }
 
         if (code !in 200..299) {
-            throw IllegalStateException("登录失败 (HTTP $code): ${text.take(180)}")
+            throw IllegalStateException(if (code == 401) "登录失败，请检查账号和密码" else "登录失败 (HTTP $code)")
         }
         val json = JSONObject(text)
         val token = json.getString("AccessToken")
+        check(token.isNotBlank()) { "登录失败，服务器没有返回有效令牌" }
         val userObj = json.getJSONObject("User")
         val userId = userObj.getString("Id")
         val info = probe(workingBaseUrl)
         val finalName = displayName.trim().ifBlank { info?.name.orEmpty().ifBlank { protocol.label } }
         MediaServerConfig(
-            id = UUID.randomUUID().toString(),
+            id = serverId,
             name = finalName,
             publicServerId = json.optString("ServerId").ifBlank { info?.id.orEmpty() },
             protocol = protocol,
@@ -812,6 +807,7 @@ class MediaServerClient {
             val req = Request.Builder().url("$prefix&StartIndex=$start&Limit=100&EnableTotalRecordCount=true&$fields")
                 .apply { applyAuth(this,server) }.get().build()
             client.newCall(req).execute().use { response ->
+                if (response.code == 401) return@use PagedMediaResult(emptyList(), 0)
                 check(response.isSuccessful)
                 val data = JSONObject(response.body?.string().orEmpty())
                 val list = data.getJSONArray("Items")
@@ -871,6 +867,7 @@ class MediaServerClient {
             "&Fields=Overview,ImageTags,CommunityRating,PremiereDate,ProviderIds,UserData"
         val req = Request.Builder().url(url).apply { applyAuth(this, server) }.get().build()
         client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) return@use emptyList()
             check(resp.isSuccessful)
             parseItemsArray(server, JSONObject(resp.body?.string().orEmpty()).getJSONArray("Items"))
         }
@@ -2084,7 +2081,9 @@ class MediaServerClient {
                         val w = s.optInt("Width", 0)
                         val h = s.optInt("Height", 0)
                         resolutionLabel = when {
+                            w >= 7200 || h >= 4000 -> "8K"
                             w >= 3200 || h >= 1800 -> "4K"
+                            w >= 2500 || h >= 1400 -> "1440P"
                             w >= 1800 || h >= 900 -> "1080P"
                             w >= 1100 || h >= 600 -> "720P"
                             h > 0 -> "${h}P"
@@ -2189,7 +2188,9 @@ class MediaServerClient {
                         val w = s.optInt("Width", 0)
                         val h = s.optInt("Height", 0)
                         resolutionLabel = when {
+                            w >= 7200 || h >= 4000 -> "8K"
                             w >= 3200 || h >= 1800 -> "4K"
+                            w >= 2500 || h >= 1400 -> "1440P"
                             w >= 1800 || h >= 900 -> "1080P"
                             w >= 1100 || h >= 600 -> "720P"
                             h > 0 -> "${h}P"

@@ -1485,7 +1485,7 @@ internal fun PlaybackTransition(
                                     shape = RoundedCornerShape(cornerDp)
                                     clip = true
                                 }
-                                .background(if (isExpanding) anchor.surfaceColor else Color.Black),
+                                .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
                             if (activeExitFrame != null) {
@@ -1515,7 +1515,7 @@ internal fun PlaybackTransition(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer { alpha = labelOverlayAlpha }
-                                        .background(anchor.surfaceColor.copy(alpha = 0.72f)),
+                                        .background(Color.Black.copy(alpha = 0.26f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(
@@ -1602,6 +1602,7 @@ internal fun PlaybackTransition(
 
             // Intermediate cinema stage: glass surface (0.00..0.28) -> twilight slate (0.28..0.62) -> pure black (0.62..0.90)
             val fillColor = when {
+                        anchor.coverFlight -> Color.Black
                 t < 0.28f -> anchor.surfaceColor
                 t < 0.62f -> androidx.compose.ui.graphics.lerp(
                     anchor.surfaceColor,
@@ -1640,7 +1641,7 @@ internal fun PlaybackTransition(
                         size = boxSize
                     )
                     if (poster != null && (!isCollapsingFlow || snap == null)) {
-                        val reveal = if (anchor.isCard) 1f else smoothStep((t - .26f) / .42f)
+                        val reveal = if (anchor.coverFlight || anchor.isCard) 1f else smoothStep((t - .26f) / .42f)
                         drawCover(poster, topLeft, boxSize, reveal * edgeAlpha * (1f - .24f * t))
                     }
                     if (isCollapsingFlow && snap != null) {
@@ -1655,7 +1656,7 @@ internal fun PlaybackTransition(
                             )
                         }
                     }
-                    if (t < 0.55f) {
+                    if (!anchor.coverFlight && t < 0.55f) {
                         val sheenAlpha = (1f - t / 0.55f) * 0.20f * edgeAlpha
                         drawRect(
                             brush = Brush.verticalGradient(

@@ -147,7 +147,7 @@ fun ResourceLibraryScreen(
     onSelectServer: (String) -> Unit,
     onAddServer: (baseUrl: String, protocol: ServerProtocol, name: String, username: String, password: String, backups: List<String>, auto: Boolean, remark: String, icon: String, onDone: (Boolean) -> Unit) -> Unit,
     onVerifyEdit: suspend (MediaServerConfig, String) -> MediaServerConfig,
-    onUpdateServer: (MediaServerConfig) -> Unit = {},
+    onUpdateServer: (MediaServerConfig, Boolean) -> Unit = { _, _ -> },
     onRemoveServer: (String) -> Unit,
     onPinServer: (String) -> Unit = {},
     onTestServerLine: suspend (String) -> Result<Long> = { Result.failure(IllegalStateException("未接入测速")) },
@@ -481,13 +481,13 @@ fun ResourceLibraryScreen(
                                     AmbientServerCard(
                                         backdrop = resBgBackdrop,
                                         server = s,
-                                        title = s.displayName,
+                                        title = if (s.accessToken.isBlank()) "登录失效 · ${s.displayName}" else s.displayName,
                                         statusDotColor = statusDot,
                                         icon = if (isEmby) Icons.Rounded.SmartDisplay else Icons.Rounded.Dns,
                                         glowColor = glowColor,
                                         isSelected = selected,
                                         hasMultipleLines = lineCount > 1,
-                                        onClick = { onSelectServer(s.id) },
+                                        onClick = { if (s.accessToken.isBlank()) serverPendingEdit = s else onSelectServer(s.id) },
                                         onEdit = { serverPendingEdit = s },
                                         onTestConnection = {
                                             scope.launch {
@@ -530,8 +530,8 @@ fun ResourceLibraryScreen(
                     server = target,
                     onVerifyEdit = onVerifyEdit,
                     onTestLine = onTestServerLine,
-                    onSave = { updated ->
-                        onUpdateServer(updated)
+                    onSave = { updated, verified ->
+                        onUpdateServer(updated, verified)
                         Toast.makeText(context, "服务器配置已保存", Toast.LENGTH_SHORT).show()
                         requestClose()
                     },
@@ -839,7 +839,7 @@ internal fun ServerEditorSubPage(
     server: MediaServerConfig,
     onVerifyEdit: suspend (MediaServerConfig, String) -> MediaServerConfig,
     onTestLine: suspend (String) -> Result<Long>,
-    onSave: (MediaServerConfig) -> Unit,
+    onSave: (MediaServerConfig, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -1410,14 +1410,14 @@ internal fun ServerEditorSubPage(
                                     customHttpHeaders = customHeadersText.trim(),
                                     follow302 = follow302
                                 )
-                            val verify = password.isNotEmpty() || updated.username != server.username ||
+                            val verify = server.accessToken.isBlank() || password.isNotEmpty() || updated.username != server.username ||
                                 updated.protocol != server.protocol || updated.baseUrl != ServerAddress(server.baseUrl).url
-                            if (!verify) onSave(updated) else {
+                            if (!verify) onSave(updated, false) else {
                                 saving = true
                                 scope.launch {
                                     try {
                                         val verified = onVerifyEdit(updated, password)
-                                        onSave(verified)
+                                        onSave(verified, true)
                                     } catch (cancel: kotlinx.coroutines.CancellationException) {
                                         throw cancel
                                     } catch (_: Exception) {
@@ -1470,17 +1470,6 @@ private fun EditorSectionCard(
             fontWeight = FontWeight.Bold
         )
         content()
-    }
-}
-
-private fun formatRelativeTime(tsMs: Long): String {
-    if (tsMs <= 0L) return "未观看"
-    val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
-    return when {
-        diffSec < 60L -> "刚刚"
-        diffSec < 3600L -> "${diffSec / 60L}分钟前"
-        diffSec < 86400L -> "${diffSec / 3600L}小时前"
-        else -> "${diffSec / 86400L}天前"
     }
 }
 
@@ -1733,4 +1722,17 @@ private fun RoundedServerField(
             focusedBorderColor = ink.copy(alpha = .42f), focusedLabelColor = ink.copy(alpha = .78f),
             focusedContainerColor = ink.copy(alpha = .055f), cursorColor = ink
         ))
+}
+
+private fun formatRelativeTime(tsMs: Long): String {
+    if (tsMs <= 0L) {
+        return "未观看"
+    }
+    val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "刚刚"
+        diffSec < 3600L -> "${diffSec / 60L}分钟前"
+        diffSec < 86400L -> "${diffSec / 3600L}小时前"
+        else -> "${diffSec / 86400L}天前"
+    }
 }

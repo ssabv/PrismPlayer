@@ -10,6 +10,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.background
@@ -152,11 +156,11 @@ object BadgePackManager {
             .build()
     }
 
-    /** 极简纯色：100% 原创矢量几何徽章 + 锐利单色排版，无底框、无彩框 */
+    /** 极简纯色：100% 原创矢量几何徽章 + 锐利单色排版，全套无底框 */
     val monoVectorPack = BadgePack(
         id = MONO_VECTOR_PACK_ID,
         name = "极简纯色",
-        description = "无彩框锐利矢量字标，浅色纯黑 / 深色纯白，清爽通透",
+        description = "无底色的单色字标与线性图标，随深浅主题切换",
         isBuiltIn = true,
         rules = emptyList()
     )
@@ -908,25 +912,16 @@ fun PrismSpecBadge(
     }
 }
 
-private enum class MonoGlyphKind {
-    NONE,
-    DUAL_D,
-    HDR_HALF,
-    HLG_WAVE,
-    SDR_SLASH,
-    BIT_CHEVRON,
-    OPTICAL_DISC,
-    WEB_GLOBE,
-    ATMOS_ARC,
-    WAVE_BARS,
-    SPEAKER,
-    DTS_BRACKET,
-    CODEC_HEX
-}
+// Width and path in a 24-unit cap height. Keep the counters transparent on both themes.
+private val monoResolutionMarks = mapOf(
+    "4K" to (57f to "M16 0H24L10 14H18L19 8L26 4L24 14H28L27 19H23L22 24H15L16 19H0L1 14Z M33 0H40L38.5 9H41L50 0H57L45 12L54 24H45L38.5 14H37.5L36 24H29Z"),
+    "FHD" to (78f to "M4 0H27L23 5H10L9.3 10H22L21 15H8.5L7 24H0Z M29 0H36L34.5 9H44L45.5 0H52.5L48.5 24H41.5L43 14.5H33.5L32 24H25Z M56 0H70Q79 0 77.5 9L76.5 15Q75 24 66 24H52Z M62 5.5L60 18.5H65Q69 18.5 69.5 15L70.5 9Q71 5.5 67 5.5Z"),
+    "720P" to (98f to "M3 0H25L24 5L9 24H1L16 5.5H2Z M28 0H45L48 3L46.5 12L30 16.5L29.5 19H45L44 24H22L24 13L40.5 8L41 5H27Z M55 0H70L73 4L70 20L66 24H50L47 20L50 4Z M56 5.5L54 18.5H64L66 5.5Z M77 0H95L98 3L96 14L92 17H81L80 24H73Z M83 5L82 12H90L91 5Z")
+)
 
 /**
  * 100% 原创矢量极简纯色媒体规格徽章：
- * 无底框、无边框，浅色纯黑 (#111827) / 深色纯白 (#F3F4F6)，单行紧凑高度与图标垂直像素对齐。
+ * 全部采用无底色单色字标，单行紧凑高度与图标垂直像素对齐。
  */
 @Composable
 private fun PrismMonoVectorBadge(
@@ -935,55 +930,32 @@ private fun PrismMonoVectorBadge(
     compact: Boolean = false,
     isDark: Boolean = true
 ) {
-    val raw = tag.trim().uppercase(Locale.US)
-    val norm = raw.replace(Regex("[\\s._-]+"), "")
-    val (glyph, label) = when {
-        "8K" in norm || "4320" in norm -> MonoGlyphKind.NONE to "8K"
-        "4K" in norm || "2160" in norm || "UHD" in norm -> MonoGlyphKind.NONE to "4K"
-        "1440" in norm || "2K" in norm -> MonoGlyphKind.NONE to "1440P"
-        "1080" in norm || norm == "FHD" -> MonoGlyphKind.NONE to "FHD"
-        "720" in norm || norm == "HD" -> MonoGlyphKind.NONE to "HD"
-        "480" in norm || norm == "SD" -> MonoGlyphKind.NONE to "SD"
-        "DOLBYVISION" in norm || raw.startsWith("DV") || norm == "DOVI" -> MonoGlyphKind.DUAL_D to "VISION"
-        "HDR10PLUS" in norm || raw.contains("HDR10+") -> MonoGlyphKind.HDR_HALF to "HDR10+"
-        "HDR10" in norm -> MonoGlyphKind.HDR_HALF to "HDR10"
-        norm == "HLG" -> MonoGlyphKind.HLG_WAVE to "HLG"
-        norm == "HDR" -> MonoGlyphKind.HDR_HALF to "HDR"
-        norm == "SDR" -> MonoGlyphKind.SDR_SLASH to "SDR"
-        "12BIT" in norm -> MonoGlyphKind.BIT_CHEVRON to "12bit"
-        "10BIT" in norm -> MonoGlyphKind.BIT_CHEVRON to "10bit"
-        "REMUX" in norm -> MonoGlyphKind.OPTICAL_DISC to "REMUX"
-        "BLURAY" in norm || norm == "BDISO" || norm == "BDMV" -> MonoGlyphKind.OPTICAL_DISC to "Blu-ray"
-        norm == "ISO" -> MonoGlyphKind.OPTICAL_DISC to "ISO"
-        "WEBDL" in norm -> MonoGlyphKind.WEB_GLOBE to "WEB-DL"
-        "WEBRIP" in norm -> MonoGlyphKind.WEB_GLOBE to "WEBRip"
-        "ATMOS" in norm -> MonoGlyphKind.ATMOS_ARC to "ATMOS"
-        "TRUEHD" in norm -> MonoGlyphKind.WAVE_BARS to "TrueHD"
-        "DTSX" in norm || raw.contains("DTS:X") -> MonoGlyphKind.DTS_BRACKET to "DTS:X"
-        "DTSHDMA" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS-HD MA"
-        "DTSHD" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS-HD"
-        "DTS" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS"
-        "DOLBYDIGITALPLUS" in norm || raw.contains("DIGITAL+") || norm == "DDP" || norm == "EAC3" || raw.contains("DD+") ->
-            MonoGlyphKind.DUAL_D to "DD+"
-        "DOLBYDIGITAL" in norm || norm == "DD" || norm == "AC3" -> MonoGlyphKind.DUAL_D to "DD"
-        "FLAC" in norm -> MonoGlyphKind.WAVE_BARS to "FLAC"
-        "OPUS" in norm -> MonoGlyphKind.WAVE_BARS to "OPUS"
-        "AAC" in norm -> MonoGlyphKind.WAVE_BARS to "AAC"
-        "71" == norm || raw.contains("7.1") -> MonoGlyphKind.SPEAKER to "7.1"
-        "51" == norm || raw.contains("5.1") -> MonoGlyphKind.SPEAKER to "5.1"
-        "20" == norm || raw.contains("2.0") || "STEREO" in norm -> MonoGlyphKind.SPEAKER to "2.0"
-        "AV1" in norm -> MonoGlyphKind.CODEC_HEX to "AV1"
-        "HEVC" in norm || "H265" in norm || "X265" in norm -> MonoGlyphKind.CODEC_HEX to "HEVC"
-        "AVC" in norm || "H264" in norm || "X264" in norm -> MonoGlyphKind.CODEC_HEX to "AVC"
-        "VP9" in norm -> MonoGlyphKind.CODEC_HEX to "VP9"
-        else -> MonoGlyphKind.NONE to raw
+    val label = remember(tag) { MonoSpecs.label(tag) }
+    val glyph = MonoSpecs.marks[label] ?: MonoGlyphKind.NONE
+    val ink = if (isDark) Color(0xFFF6F7F9) else Color(0xFF171A21)
+    val mark = monoResolutionMarks[label]
+    if (mark != null) {
+        val outline = remember(label) {
+            PathParser().parsePathString(mark.second).toPath().apply {
+                fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+            }
+        }
+        val cap = (if (label == "4K") 10.dp else 9.dp) * (if (compact) .86f else 1f)
+        Row(modifier.height(if (compact) 15.dp else 18.dp).semantics { contentDescription = label },
+            verticalAlignment = Alignment.CenterVertically) {
+            Canvas(Modifier.size(cap * (mark.first / 24f), cap)) {
+                scale(size.width / mark.first, size.height / 24f, pivot = Offset.Zero) {
+                    drawPath(outline, ink)
+                }
+            }
+        }
+        return
     }
-
-    val ink = if (isDark) Color(0xFFF3F4F6) else Color(0xFF111827)
-    val rowHeight = if (compact) 14.5.dp else 17.dp
-    val iconSize = if (compact) 10.5.dp else 12.5.dp
-    val fontSize = if (compact) 9.sp else 10.5.sp
-    val gap = if (compact) 2.5.dp else 3.dp
+    val resolution = MonoSpecs.marks[label] == MonoGlyphKind.NONE
+    val rowHeight = if (compact) 15.dp else 18.dp
+    val iconSize = if (compact) 12.dp else 14.dp
+    val fontSize = if (compact) 9.5.sp else 11.sp
+    val gap = if (compact) 2.dp else 2.5.dp
 
     Row(
         modifier = modifier
@@ -992,44 +964,31 @@ private fun PrismMonoVectorBadge(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (glyph != MonoGlyphKind.NONE) {
-            Canvas(modifier = Modifier.size(iconSize)) {
+            Canvas(modifier = Modifier.size(if (glyph == MonoGlyphKind.DUAL_D) iconSize * 1.32f else iconSize, iconSize)) {
                 val w = size.width
                 val h = size.height
-                val sw = (w * 0.115f).coerceAtLeast(1.1f)
+                val sw = (h * 0.105f).coerceAtLeast(1.1f)
                 val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 when (glyph) {
                     MonoGlyphKind.DUAL_D -> {
-                        val boxW = w * 0.42f
-                        val boxH = h * 0.72f
-                        val topY = h * 0.14f
-                        val leftPath = Path().apply {
-                            moveTo(w * 0.06f, topY)
-                            lineTo(w * 0.06f + boxW * 0.45f, topY)
-                            cubicTo(w * 0.06f + boxW, topY, w * 0.06f + boxW, topY + boxH, w * 0.06f + boxW * 0.45f, topY + boxH)
-                            lineTo(w * 0.06f, topY + boxH)
-                            close()
+                        // Mirrored open counters keep the two lobes distinct at 12 dp.
+                        for (side in listOf(1f, -1f)) {
+                            fun x(u: Float) = w * (.5f + side * (u - .5f))
+                            val lobe = Path().apply {
+                                moveTo(x(.065f), .175f * h)
+                                lineTo(x(.16f), .175f * h)
+                                cubicTo(x(.505f), .175f * h, x(.505f), .825f * h, x(.16f), .825f * h)
+                                lineTo(x(.065f), .825f * h)
+                                close()
+                            }
+                            drawPath(lobe, ink, style = Stroke(sw, join = StrokeJoin.Round))
                         }
-                        val rightPath = Path().apply {
-                            moveTo(w * 0.94f, topY)
-                            lineTo(w * 0.94f - boxW * 0.45f, topY)
-                            cubicTo(w * 0.94f - boxW, topY, w * 0.94f - boxW, topY + boxH, w * 0.94f - boxW * 0.45f, topY + boxH)
-                            lineTo(w * 0.94f, topY + boxH)
-                            close()
-                        }
-                        drawPath(leftPath, ink)
-                        drawPath(rightPath, ink)
                     }
                     MonoGlyphKind.HDR_HALF -> {
-                        val r = w * 0.39f
-                        drawCircle(ink, radius = r, style = stroke)
-                        drawArc(
-                            color = ink,
-                            startAngle = 90f,
-                            sweepAngle = 180f,
-                            useCenter = true,
-                            topLeft = Offset(w * 0.5f - r, h * 0.5f - r),
-                            size = Size(r * 2f, r * 2f)
-                        )
+                        // Split sun with a negative-space meridian.
+                        drawArc(ink, 90f, 180f, true, Offset(.07f * w, .10f * h), Size(.78f * w, .80f * h))
+                        drawArc(ink, -78f, 156f, false, Offset(.19f * w, .15f * h),
+                            Size(.70f * w, .70f * h), style = stroke)
                     }
                     MonoGlyphKind.HLG_WAVE -> {
                         val wave = Path().apply {
@@ -1039,17 +998,30 @@ private fun PrismMonoVectorBadge(
                         }
                         drawPath(wave, ink, style = stroke)
                     }
-                    MonoGlyphKind.SDR_SLASH -> {
-                        drawCircle(ink, radius = w * 0.39f, style = stroke)
-                        drawLine(ink, Offset(w * 0.22f, h * 0.78f), Offset(w * 0.78f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+                    MonoGlyphKind.SDR_LANDSCAPE -> {
+                        drawRoundRect(
+                            ink, Offset(.06f * w, .14f * h), Size(.88f * w, .72f * h),
+                            androidx.compose.ui.geometry.CornerRadius(.13f * w),
+                            style = Stroke(sw * .85f)
+                        )
+                        drawCircle(ink, .09f * h, Offset(.31f * w, .38f * h))
+                        drawPath(Path().apply {
+                            moveTo(.11f * w, .72f * h)
+                            lineTo(.32f * w, .54f * h)
+                            lineTo(.45f * w, .63f * h)
+                            lineTo(.67f * w, .37f * h)
+                            lineTo(.90f * w, .64f * h)
+                            lineTo(.87f * w, .83f * h)
+                            lineTo(.14f * w, .83f * h)
+                            close()
+                        }, ink)
                     }
                     MonoGlyphKind.BIT_CHEVRON -> {
-                        val p = Path().apply {
-                            moveTo(w * 0.18f, h * 0.70f)
-                            lineTo(w * 0.50f, h * 0.26f)
-                            lineTo(w * 0.82f, h * 0.70f)
+                        repeat(3) { i ->
+                            val x = (.15f + .26f * i) * w
+                            drawLine(ink.copy(alpha = .4f + .3f * i), Offset(x, .76f * h),
+                                Offset(x + .18f * w, .24f * h), sw * 1.5f, StrokeCap.Round)
                         }
-                        drawPath(p, ink, style = stroke)
                     }
                     MonoGlyphKind.OPTICAL_DISC -> {
                         drawCircle(ink, radius = w * 0.40f, style = stroke)
@@ -1070,19 +1042,12 @@ private fun PrismMonoVectorBadge(
                         drawOval(ink, Offset(w * 0.32f, h * 0.10f), Size(w * 0.36f, h * 0.80f), style = Stroke(width = sw * 0.85f))
                     }
                     MonoGlyphKind.ATMOS_ARC -> {
-                        drawArc(
-                            color = ink,
-                            startAngle = 200f,
-                            sweepAngle = 140f,
-                            useCenter = false,
-                            topLeft = Offset(w * 0.10f, h * 0.10f),
-                            size = Size(w * 0.80f, h * 0.62f),
-                            style = stroke
-                        )
-                        val bars = floatArrayOf(0.32f, 0.64f, 0.44f, 0.64f, 0.32f)
-                        bars.forEachIndexed { idx, frac ->
-                            val x = w * (0.20f + idx * 0.15f)
-                            drawLine(ink, Offset(x, h * (0.86f - frac * 0.55f)), Offset(x, h * 0.86f), strokeWidth = sw * 0.95f, cap = StrokeCap.Round)
+                        drawArc(ink, 195f, 150f, false, Offset(.07f * w, .13f * h),
+                            Size(.86f * w, .82f * h), style = stroke)
+                        for (i in -1..1) {
+                            val x = (.5f + i * .26f) * w
+                            drawLine(ink, Offset(x, (if (i == 0) .43f else .61f) * h),
+                                Offset(x, .82f * h), sw * 1.35f, StrokeCap.Round)
                         }
                     }
                     MonoGlyphKind.WAVE_BARS -> {
@@ -1112,18 +1077,21 @@ private fun PrismMonoVectorBadge(
                         drawArc(ink, -75f, 150f, false, Offset(w * 0.16f, h * 0.18f), Size(w * 0.66f, h * 0.64f), style = stroke)
                         drawCircle(ink, radius = w * 0.11f, center = Offset(w * 0.47f, h * 0.50f))
                     }
+                    MonoGlyphKind.FRAME -> {
+                        drawRoundRect(ink, Offset(.08f * w, .19f * h), Size(.84f * w, .62f * h),
+                            androidx.compose.ui.geometry.CornerRadius(.12f * w), style = stroke)
+                        drawLine(ink, Offset(w * .32f, h * .2f), Offset(w * .32f, h * .8f), sw)
+                    }
                     MonoGlyphKind.CODEC_HEX -> {
-                        val hex = Path().apply {
-                            moveTo(w * 0.50f, h * 0.10f)
-                            lineTo(w * 0.86f, h * 0.30f)
-                            lineTo(w * 0.86f, h * 0.70f)
-                            lineTo(w * 0.50f, h * 0.90f)
-                            lineTo(w * 0.14f, h * 0.70f)
-                            lineTo(w * 0.14f, h * 0.30f)
-                            close()
+                        for (i in 0..1) {
+                            val x = if (i == 0) .38f else .62f
+                            val tip = if (i == 0) .09f else .91f
+                            drawPath(Path().apply {
+                                moveTo(w * x, h * .22f)
+                                lineTo(w * tip, h * .50f)
+                                lineTo(w * x, h * .78f)
+                            }, ink, style = stroke)
                         }
-                        drawPath(hex, ink, style = stroke)
-                        drawCircle(ink, radius = w * 0.14f, center = Offset(w * 0.50f, h * 0.50f))
                     }
                     MonoGlyphKind.NONE -> Unit
                 }
@@ -1135,8 +1103,9 @@ private fun PrismMonoVectorBadge(
             color = ink,
             fontSize = fontSize,
             lineHeight = fontSize,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = if (glyph == MonoGlyphKind.NONE) 0.4.sp else 0.15.sp,
+            fontWeight = if (resolution) FontWeight.ExtraBold else FontWeight.Bold,
+            fontStyle = if (resolution) androidx.compose.ui.text.font.FontStyle.Italic else null,
+            letterSpacing = if (resolution) 0.25.sp else 0.05.sp,
             maxLines = 1,
             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
         )

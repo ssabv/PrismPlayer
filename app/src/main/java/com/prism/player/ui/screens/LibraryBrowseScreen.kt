@@ -104,6 +104,7 @@ import com.prism.player.core.server.MediaItem
 import com.prism.player.core.server.MediaLibraryView
 import com.prism.player.ui.components.GlassChip
 import com.prism.player.ui.components.PosterOriginBounds
+import com.prism.player.ui.components.PlaybackSourceAnchor
 import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
@@ -121,7 +122,7 @@ fun LibraryBrowseScreen(
     server: com.prism.player.core.server.MediaServerConfig?,
     toggleFavorite: (MediaItem) -> Unit,
     togglePlayed: (MediaItem) -> Unit,
-    playItem: (MediaItem) -> Unit,
+    playItem: (MediaItem, PlaybackSourceAnchor?) -> Unit,
     view: MediaLibraryView,
     items: List<MediaItem>,
     totalCount: Int,
@@ -439,7 +440,18 @@ fun LibraryBrowseScreen(
                     Text(selected.name, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = textSecondary,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     action("查看详情") { onOpenDetail(selected, origin) }
-                    if (selected.type != "Series") action("立即播放") { playItem(selected) }
+                    if (selected.type != "Series") action("立即播放") {
+                        val anchor = origin?.let {
+                            PlaybackSourceAnchor(
+                                bounds = androidx.compose.ui.geometry.Rect(it.left, it.top, it.left + it.width, it.top + it.height),
+                                isCard = true, cornerRadiusDp = it.cornerRadiusDp, coverFlight = true,
+                                imageUrl = selected.primaryUrl.ifBlank { selected.backdropUrl },
+                                imageItemId = selected.id, imageType = "primary",
+                                imageTag = selected.primaryTag, imageSizeTier = "w600"
+                            )
+                        }
+                        playItem(selected, anchor)
+                    }
                     action(if (selected.isFavorite) "取消收藏" else "收藏") {
                         toggleFavorite(selected)
                         sectionItems = sectionItems.map { if (it.id == selected.id) it.copy(isFavorite = !it.isFavorite) else it }

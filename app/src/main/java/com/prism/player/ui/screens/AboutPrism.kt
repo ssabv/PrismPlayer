@@ -48,7 +48,7 @@ internal fun AboutPrism(checkUpdate: (Boolean) -> Unit) {
             AboutRow("开源许可", "GPL-3.0-or-later") { browse("/blob/main/LICENSE") }
             AboutRow("第三方致谢", "组件、作者与许可说明") { browse("/blob/main/THIRD_PARTY_NOTICES.md") }
         }
-        Text("首页每天自动检查一次官方稳定版。国内加速仅在你主动选择时使用，下载后请核对官方 SHA-256。", color = colors.onSurfaceVariant, fontSize = 12.sp,
+        Text("每次启动自动检查官方稳定版。国内加速仅在你主动选择时使用，下载后请核对官方 SHA-256。", color = colors.onSurfaceVariant, fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 10.dp))
     }
 }

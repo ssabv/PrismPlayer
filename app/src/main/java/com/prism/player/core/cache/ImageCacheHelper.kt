@@ -61,14 +61,16 @@ object ImageCacheHelper {
         sizeTier: String,
         placeholderKey: String? = null
     ): ImageRequest {
-        val key = cacheKey(itemId, imageType, imageTag, sizeTier)
+        val account = url.substringAfter("#prism-account=", "")
+        val prefix = if (account.isBlank()) "" else "fn:$account:"
+        val key = prefix + cacheKey(itemId, imageType, imageTag, sizeTier)
         return ImageRequest.Builder(context)
             .data(url)
             .memoryCacheKey(key)
             .diskCacheKey(key)
             .apply {
                 if (!placeholderKey.isNullOrBlank()) {
-                    placeholderMemoryCacheKey(placeholderKey)
+                    placeholderMemoryCacheKey(prefix + placeholderKey)
                 }
             }
             .memoryCachePolicy(CachePolicy.ENABLED)

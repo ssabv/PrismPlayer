@@ -1,6 +1,7 @@
 package com.prism.player
 
 import android.app.Application
+import com.prism.player.core.server.ServerSessions
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
@@ -18,6 +19,7 @@ import java.util.concurrent.TimeUnit
 class PrismApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        ServerSessions.init(this)
         PrismDiagLog.init(this)
     }
 
@@ -32,21 +34,18 @@ class PrismApplication : Application(), ImageLoaderFactory {
                     .retryOnConnectionFailure(true)
                     .addInterceptor { chain ->
                         val req = chain.request()
-                        val urlStr = req.url.toString()
                         val path = req.url.encodedPath
-                        val finalReq = if (path.contains("/api/v1/sys/img/")) {
-                            val token = com.prism.player.core.server.FeiniuAuthRegistry.tokenForUrl(urlStr)
-                            val b = req.newBuilder()
+                        val account = if (path.contains("/api/v1/sys/img/")) ServerSessions.imageAccount(req.url) else null
+                        val finalReq = if (account != null) {
+                            val auth = runCatching { com.prism.player.core.server.FeiniuMediaClient.computeAuthx(path, "") }
+                                .getOrElse { throw java.io.IOException("飞牛签名不可用", it) }
+                            req.newBuilder()
                                 .header("X-Trim-Client", "web")
                                 .header("X-Trim-Client-Version", "631")
-                                .header("authx", com.prism.player.core.server.FeiniuMediaClient.computeAuthx(path, ""))
-                            if (!token.isNullOrBlank()) {
-                                b.header("Authorization", token)
-                            }
-                            b.build()
-                        } else {
-                            req
-                        }
+                                .header("X-Trim-Device-Id", ServerSessions.identity.id(account.id, account.username))
+                                .header("authx", auth)
+                                .header("Authorization", account.accessToken).build()
+                        } else req
                         fun fetchVerified(request: okhttp3.Request): Pair<okhttp3.Response, Boolean> {
                             val resp = chain.proceed(request)
                             if (!resp.isSuccessful) return resp to true

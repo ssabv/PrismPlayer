@@ -784,7 +784,8 @@ private fun SettingsSubPage(
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 val matchedSlots = remember(currentPack) {
-                                    if (currentPack.isBuiltIn) BadgePackManager.STANDARD_SPEC_SLOTS
+                                    if (currentPack.id == BadgePackManager.MONO_VECTOR_PACK_ID) com.prism.player.core.metadata.MonoSpecs.marks.keys.toList()
+                                    else if (currentPack.isBuiltIn) BadgePackManager.STANDARD_SPEC_SLOTS
                                     else BadgePackManager.STANDARD_SPEC_SLOTS.filter { BadgePackManager.hasIconRule(currentPack, it) }
                                 }
                                 Text("已匹配标准图标 · ${matchedSlots.size}", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)

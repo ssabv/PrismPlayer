@@ -8,6 +8,7 @@ import com.prism.player.core.settings.PrismSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import com.prism.player.core.server.ServerSessions
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -101,14 +102,20 @@ object SkipSegmentProvider {
         }
     }
 
+    private fun Request.Builder.authorizeSource(source: MediaSource, token: String) {
+        val server = ServerSessions.repo.servers.value.firstOrNull {
+            it.id == source.serverId && it.accessToken == token
+        }
+        if (server != null) ServerSessions.authorize(this, server) else header("X-Emby-Token", token)
+    }
+
     private fun fetchNativeSegments(source: MediaSource): List<MediaSegment> {
         val base = source.serverBaseUrl?.trimEnd('/') ?: return emptyList()
         val token = source.serverAccessToken.orEmpty()
         val url = "$base/MediaSegments/${source.mediaItemId}?api_key=$token"
         val req = Request.Builder().url(url).apply {
             if (token.isNotBlank()) {
-                header("X-Emby-Token", token)
-                header("Authorization", "MediaBrowser Token=\"$token\"")
+                authorizeSource(source, token)
             }
         }.get().build()
 
@@ -145,8 +152,7 @@ object SkipSegmentProvider {
         for (url in urls) {
             val req = Request.Builder().url(url).apply {
                 if (token.isNotBlank()) {
-                    header("X-Emby-Token", token)
-                    header("Authorization", "MediaBrowser Token=\"$token\"")
+                    authorizeSource(source, token)
                 }
             }.get().build()
             val found = runCatching {
@@ -193,7 +199,7 @@ object SkipSegmentProvider {
         val token = source.serverAccessToken.orEmpty()
         val url = "$base/Users/$userId/Items/${source.mediaItemId}?Fields=Chapters&api_key=$token"
         val req = Request.Builder().url(url).apply {
-            if (token.isNotBlank()) header("X-Emby-Token", token)
+            if (token.isNotBlank()) authorizeSource(source, token)
         }.get().build()
 
         return runCatching {
