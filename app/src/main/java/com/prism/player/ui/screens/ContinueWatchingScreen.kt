@@ -1578,8 +1578,8 @@ fun ContinueWatchingScreen(
                     color = accent, fontSize = 13.sp)
             } else if (dayItems.isEmpty()) Text(if (calendarItems == null) "正在读取媒体库…" else "这一天暂无已匹配的剧集",
                 Modifier.padding(vertical = 12.dp), color = textSecondary, fontSize = 13.sp)
-                        dayGroups.forEach { (grpKey, eps) ->
-                            androidx.compose.runtime.key("calendar_grp_${date}_${grpKey}") {
+            dayGroups.forEach { (grpKey, eps) ->
+                androidx.compose.runtime.key("calendar_grp_${date}_${grpKey}") {
             if (eps.size == 1) {
                 val ep = eps.first()
                 val behindCount = behindCountBySeries[ep.seriesId ?: ep.id] ?: 0
