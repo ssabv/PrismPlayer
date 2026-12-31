@@ -62,9 +62,12 @@ data class BoundDanmakuSeries(
 
 object DanmakuEngine {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private const val MAX_MANUAL_ANIMES_PER_SOURCE = 80
+    private const val MAX_PARSED_EPISODES = 5000
+
     private val http = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .connectTimeout(4000, TimeUnit.MILLISECONDS)
+        .readTimeout(12000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -132,7 +135,7 @@ object DanmakuEngine {
             val root = JSONObject()
             for ((k, b) in seriesBindings) {
                 val epsArr = JSONArray()
-                for (ep in b.episodes.take(240)) {
+                for (ep in b.episodes.take(MAX_PARSED_EPISODES)) {
                     epsArr.put(
                         JSONObject().apply {
                             put("episodeId", ep.episodeId)
@@ -217,7 +220,7 @@ object DanmakuEngine {
                 .header("User-Agent", PRISM_CORE_USER_AGENT)
                 .get()
                 .build()
-            val body = kotlinx.coroutines.withTimeoutOrNull(4500L) { searchBody(req) }
+            val body = kotlinx.coroutines.withTimeoutOrNull(9000L) { searchBody(req) }
                 ?: return@runCatching emptyList()
             val animes = JSONObject(body).optJSONArray("animes") ?: return@runCatching emptyList()
             var exactById: JSONObject? = null
@@ -235,7 +238,7 @@ object DanmakuEngine {
             val chosen = exactById ?: exactByTitle ?: return@runCatching emptyList()
             val epsArr = chosen.optJSONArray("episodes") ?: return@runCatching emptyList()
             buildList {
-                for (j in 0 until epsArr.length().coerceAtMost(240)) {
+                for (j in 0 until epsArr.length().coerceAtMost(MAX_PARSED_EPISODES)) {
                     val e = epsArr.optJSONObject(j) ?: continue
                     val epId = e.optLong("episodeId", -1L)
                     if (epId > 0L) {
@@ -365,6 +368,24 @@ object DanmakuEngine {
         return s.ifBlank { rawTitle.substringBefore(" [").trim() }
     }
 
+    private val FROM_SOURCE_SUFFIX = Regex("\\s+from\\s+.*$", RegexOption.IGNORE_CASE)
+    private val SPECIAL_TYPE_REGEX = Regex(
+        "(剧场版|电影|特别篇|番外|总集篇|预告|花絮|\\bova\\b|\\boad\\b|\\bmovie\\b|\\bspecial\\b|\\bsp\\b)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** 标准化弹幕源返回的番剧标题（去除 from xxx、年份括号、【动漫】标签等），用于精准匹配排序。 */
+    fun normalizeAnimeTitleForMatch(rawTitle: String): String {
+        var s = FROM_SOURCE_SUFFIX.replace(rawTitle.trim(), "")
+        s = CLEAN_BRACKETS.replace(s, " ")
+        s = CLEAN_YEAR.replace(s, " ")
+        s = CLEAN_SPACES.replace(s, " ").trim(' ', '-', '·', ':')
+        return s.ifBlank { rawTitle.trim() }
+    }
+
+    internal fun isSpecialOrMovieTitle(animeTitle: String, typeDescription: String = ""): Boolean =
+        SPECIAL_TYPE_REGEX.containsMatchIn(animeTitle) || SPECIAL_TYPE_REGEX.containsMatchIn(typeDescription)
+
     /** 并发请求所有启用的弹幕源：优先命中同剧集已记忆的同源绑定；未命中时并发竞速并自动记忆获胜源。 */
     suspend fun fetchFromSources(
         sources: List<DanmakuSource>,
@@ -405,7 +426,7 @@ object DanmakuEngine {
             val jobs = enabled.mapIndexed { idx, src ->
                 launch(Dispatchers.IO) {
                     val fetched = try {
-                        kotlinx.coroutines.withTimeoutOrNull(5500L) {
+                        kotlinx.coroutines.withTimeoutOrNull(10000L) {
                             fetchCommentsWithMeta(src.name, src.url, cleaned, episodeNumber, convertToSimplified, resolvedSeason)
                         }
                     } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -422,7 +443,7 @@ object DanmakuEngine {
             var received = 0
             try {
                 while (received < enabled.size) {
-                    val waitMs = if (bestFallback != null) 250L else 6000L
+                    val waitMs = if (bestFallback != null) 250L else 10500L
                     val next = kotlinx.coroutines.withTimeoutOrNull(waitMs) { channel.receive() }
                     if (next == null) break
                     received++
@@ -498,17 +519,17 @@ object DanmakuEngine {
                         .header("User-Agent", PRISM_CORE_USER_AGENT)
                         .get()
                         .build()
-                    val body = kotlinx.coroutines.withTimeoutOrNull(4500L) { searchBody(req) }
+                    val body = kotlinx.coroutines.withTimeoutOrNull(10000L) { searchBody(req) }
                         ?: return@runCatching emptyList<DanmakuAnimeCandidate>()
                     val animes = JSONObject(body).optJSONArray("animes")
                         ?: return@runCatching emptyList<DanmakuAnimeCandidate>()
                     buildList {
-                        for (i in 0 until animes.length().coerceAtMost(12)) {
+                        for (i in 0 until animes.length().coerceAtMost(MAX_MANUAL_ANIMES_PER_SOURCE)) {
                             val a = animes.optJSONObject(i) ?: continue
                             val epsArr = a.optJSONArray("episodes")
                             val eps = if (epsArr != null) {
                                 buildList {
-                                    for (j in 0 until epsArr.length().coerceAtMost(120)) {
+                                    for (j in 0 until epsArr.length().coerceAtMost(MAX_PARSED_EPISODES)) {
                                         val e = epsArr.optJSONObject(j) ?: continue
                                         val epId = e.optLong("episodeId", -1L)
                                         if (epId > 0L) {
@@ -701,7 +722,7 @@ object DanmakuEngine {
         if (cachedEps != null && cachedEps.isNotEmpty()) {
             val hitId = if (episodeNumber != null && episodeNumber > 0) {
                 cachedEps.firstOrNull { it.first == episodeNumber }?.second
-                    ?: cachedEps.getOrNull(episodeNumber - 1)?.second
+                    ?: cachedEps.getOrNull(episodeNumber - 1)?.takeIf { it.first == null }?.second
             } else cachedEps.firstOrNull()?.second
             if (hitId != null) {
                 Log.i("PrismHUD", "[DANMAKU] 缓存秒命中 episodeId=$hitId ($cacheKey E$episodeNumber)")
@@ -747,12 +768,43 @@ object DanmakuEngine {
             if (animes.length() == 0) return@runCatching null
 
             val wantSeason = targetSeason ?: 1
-            var bestAnime: JSONObject? = null
-            var bestScore = Int.MAX_VALUE
-            for (i in 0 until animes.length()) {
+            val normCleaned = normalizeAnimeTitleForMatch(cleaned)
+            val queryWantsSpecial = isSpecialOrMovieTitle(cleaned)
+            val requireMultiEp = episodeNumber != null && episodeNumber > 1
+
+            data class ScoredAnime(
+                val anime: JSONObject,
+                val candidates: List<DanmakuEpisodeCandidate>,
+                val chosenEp: DanmakuEpisodeCandidate,
+                val score: Int
+            )
+
+            var bestHit: ScoredAnime? = null
+            for (i in 0 until animes.length().coerceAtMost(MAX_MANUAL_ANIMES_PER_SOURCE)) {
                 val a = animes.optJSONObject(i) ?: continue
+                val eps = a.optJSONArray("episodes") ?: continue
+                if (eps.length() == 0) continue
+
+                val candidates = buildList {
+                    for (idx in 0 until eps.length().coerceAtMost(MAX_PARSED_EPISODES)) {
+                        val e = eps.optJSONObject(idx) ?: continue
+                        val id = e.optLong("episodeId", -1L).takeIf { it > 0L } ?: continue
+                        add(
+                            DanmakuEpisodeCandidate(
+                                episodeId = id,
+                                title = e.optString("episodeTitle", "第 ${idx + 1} 集"),
+                                commentCount = e.optInt("commentCount", -1).takeIf { it >= 0 }
+                            )
+                        )
+                    }
+                }
+                if (candidates.isEmpty()) continue
+                val chosenEp = pickEpisodeFromCandidates(candidates, episodeNumber) ?: continue
+
                 val at = a.optString("animeTitle").trim()
-                val candSeason = extractSeasonNumberFromTitle(at) ?: 1
+                val typeDesc = a.optString("typeDescription").trim()
+                val normAt = normalizeAnimeTitleForMatch(at)
+                val candSeason = extractSeasonNumberFromTitle(normAt) ?: extractSeasonNumberFromTitle(at) ?: 1
                 val seasonPenalty = when {
                     wantSeason >= 2 && candSeason == wantSeason -> -200
                     wantSeason >= 2 && candSeason != wantSeason -> 300
@@ -760,43 +812,35 @@ object DanmakuEngine {
                     else -> 200
                 }
                 val titleScore = when {
-                    at.equals(cleaned, ignoreCase = true) -> 0
-                    at.equals("$cleaned 第${wantSeason}季", ignoreCase = true) ||
-                        at.equals("$cleaned$wantSeason", ignoreCase = true) -> -10
-                    at.contains(cleaned, ignoreCase = true) -> at.length
-                    else -> 1000 + at.length
+                    normAt.equals(normCleaned, ignoreCase = true) || at.equals(cleaned, ignoreCase = true) -> -150
+                    normAt.equals("$normCleaned 第${wantSeason}季", ignoreCase = true) ||
+                        normAt.equals("${normCleaned}第${wantSeason}季", ignoreCase = true) ||
+                        normAt.equals("$normCleaned$wantSeason", ignoreCase = true) -> -120
+                    normAt.startsWith(normCleaned, ignoreCase = true) -> (normAt.length - normCleaned.length).coerceAtLeast(1)
+                    normAt.contains(normCleaned, ignoreCase = true) -> 100 + normAt.length
+                    at.contains(cleaned, ignoreCase = true) -> 150 + at.length
+                    else -> 1000 + normAt.length
                 }
-                val totalScore = seasonPenalty + titleScore
-                if (totalScore < bestScore) {
-                    bestScore = totalScore
-                    bestAnime = a
-                }
-            }
-            val chosenAnime = bestAnime ?: animes.optJSONObject(0) ?: return@runCatching null
-            val eps = chosenAnime.optJSONArray("episodes") ?: return@runCatching null
-            if (eps.length() == 0) return@runCatching null
+                val specialPenalty = if (requireMultiEp && !queryWantsSpecial && isSpecialOrMovieTitle(at, typeDesc)) 400 else 0
+                val singleEpPenalty = if (requireMultiEp && candidates.size == 1) 250 else 0
+                val totalScore = seasonPenalty + titleScore + specialPenalty + singleEpPenalty
 
-            val candidates = buildList {
-                for (idx in 0 until eps.length().coerceAtMost(240)) {
-                    val e = eps.optJSONObject(idx) ?: continue
-                    val id = e.optLong("episodeId", -1L).takeIf { it > 0L } ?: continue
-                    add(
-                        DanmakuEpisodeCandidate(
-                            episodeId = id,
-                            title = e.optString("episodeTitle", "第 ${idx + 1} 集"),
-                            commentCount = e.optInt("commentCount", -1).takeIf { it >= 0 }
-                        )
-                    )
+                if (bestHit == null || totalScore < bestHit.score) {
+                    bestHit = ScoredAnime(a, candidates, chosenEp, totalScore)
                 }
             }
+            val hitAnime = bestHit ?: return@runCatching null
+            val chosenAnime = hitAnime.anime
+            val candidates = hitAnime.candidates
+            val chosenEp = hitAnime.chosenEp
+
             val parsedList = candidates.map { extractEpisodeNumberFromTitle(it.title) to it.episodeId }
             if (parsedList.isNotEmpty()) {
                 seriesEpisodeCache[cacheKey] = CachedEpisodes(android.os.SystemClock.elapsedRealtime(), parsedList)
             }
-            val chosenEp = pickEpisodeFromCandidates(candidates, episodeNumber) ?: return@runCatching null
             Log.i(
                 "PrismHUD",
-                "[DANMAKU] search 命中 anime=\"${chosenAnime.optString("animeTitle")}\" targetS=$wantSeason targetEp=$episodeNumber -> id=${chosenEp.episodeId}"
+                "[DANMAKU] search 命中 anime=\"${chosenAnime.optString("animeTitle")}\" eps=${candidates.size} targetS=$wantSeason targetEp=$episodeNumber -> id=${chosenEp.episodeId}"
             )
             MatchCandidate(
                 episodeId = chosenEp.episodeId,
@@ -838,7 +882,7 @@ object DanmakuEngine {
                 if (wantSeason >= 2) return@runCatching null
                 val first = matches.optJSONObject(0) ?: return@runCatching null
                 val firstEpNum = extractEpisodeNumberFromTitle(first.optString("episodeTitle"))
-                if ((episodeNumber == null || episodeNumber <= 0 || firstEpNum == null || firstEpNum == episodeNumber) &&
+                if ((episodeNumber == null || episodeNumber <= 0 || firstEpNum == episodeNumber || (episodeNumber == 1 && firstEpNum == null)) &&
                     first.optLong("episodeId", -1L) > 0L
                 ) first else null
             } ?: return@runCatching null

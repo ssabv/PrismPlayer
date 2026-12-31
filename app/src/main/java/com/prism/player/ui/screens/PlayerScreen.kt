@@ -828,7 +828,7 @@ fun PlayerScreen(
     var dmFinished by remember { mutableStateOf(0) }
     var dmSearchJob by remember { mutableStateOf<Job?>(null) }
     var dmLoadJob by remember { mutableStateOf<Job?>(null) }
-    var dmLimit by remember { mutableStateOf(8) }
+    var dmLimit by remember { mutableStateOf(20) }
     var dmCandidates by remember { mutableStateOf<List<DanmakuAnimeCandidate>>(emptyList()) }
     var expandedAnimeKey by remember { mutableStateOf<String?>(null) }
     var dmEpCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
@@ -840,7 +840,7 @@ fun PlayerScreen(
     fun resetResults() {
         stopSearch()
         dmFinished = 0
-        dmLimit = 8
+        dmLimit = 20
         dmCandidates = emptyList()
         expandedAnimeKey = null
     }
@@ -3100,16 +3100,44 @@ fun PlayerScreen(
                                         }
                                     }
 
+                                    val targetEpFilter = episodeFilter.toIntOrNull()
+                                    val sortedDmCandidates = remember(dmCandidates, targetEpFilter, dmSearchKeyword) {
+                                        val normKw = DanmakuEngine.normalizeAnimeTitleForMatch(dmSearchKeyword)
+                                        val kwWantsSpecial = DanmakuEngine.isSpecialOrMovieTitle(dmSearchKeyword)
+                                        dmCandidates.sortedBy { anime ->
+                                            val hasTargetEp = targetEpFilter == null || anime.episodes.anyIndexedOrMatch(targetEpFilter)
+                                            val matchPenalty = if (hasTargetEp) 0 else 10_000
+                                            val normAt = DanmakuEngine.normalizeAnimeTitleForMatch(anime.animeTitle)
+                                            val titlePenalty = when {
+                                                normKw.isBlank() -> 0
+                                                normAt.equals(normKw, ignoreCase = true) -> -200
+                                                normAt.startsWith(normKw, ignoreCase = true) -> (normAt.length - normKw.length).coerceAtLeast(1)
+                                                normAt.contains(normKw, ignoreCase = true) -> 100 + normAt.length
+                                                else -> 500 + normAt.length
+                                            }
+                                            val specialPenalty = if ((targetEpFilter ?: 0) > 1 && !kwWantsSpecial && DanmakuEngine.isSpecialOrMovieTitle(anime.animeTitle, anime.typeDescription)) 300 else 0
+                                            val epCountBonus = if ((targetEpFilter ?: 0) > 1) -anime.episodes.size.coerceAtMost(500) / 10 else 0
+                                            matchPenalty + titlePenalty + specialPenalty + epCountBonus
+                                        }
+                                    }
+                                    val matchedAnimeCount = remember(sortedDmCandidates, targetEpFilter) {
+                                        if (targetEpFilter == null) sortedDmCandidates.size
+                                        else sortedDmCandidates.count { it.episodes.anyIndexedOrMatch(targetEpFilter) }
+                                    }
+
                                     val searchMeta = buildList {
-                                        episodeFilter.toIntOrNull()?.let { add("第 $it 集") }
+                                        targetEpFilter?.let { add("第 $it 集") }
                                         add(if (dmSearching) "搜索中 · $dmFinished / ${enabledDanmakuSources.size} 个源" else "${enabledDanmakuSources.size} 个来源")
-                                        if (dmCandidates.isNotEmpty()) add("${dmCandidates.size} 个结果")
+                                        if (sortedDmCandidates.isNotEmpty()) {
+                                            if (targetEpFilter != null) add("命中 $matchedAnimeCount / ${sortedDmCandidates.size} 个结果")
+                                            else add("${sortedDmCandidates.size} 个结果")
+                                        }
                                     }.joinToString(" · ")
                                     Text(searchMeta, color = Color.White.copy(alpha = 0.54f), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 2.dp))
 
-                                    if (dmCandidates.isNotEmpty()) {
+                                    if (sortedDmCandidates.isNotEmpty()) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            dmCandidates.take(dmLimit).forEach { anime ->
+                                            sortedDmCandidates.take(dmLimit).forEach { anime ->
                                                 val key = "${anime.sourceUrl}|${anime.animeId}|${anime.animeTitle}"
                                                 val matches = remember(anime, episodeFilter) {
                                                     val target = episodeFilter.toIntOrNull()
@@ -3213,8 +3241,8 @@ fun PlayerScreen(
                                                 }
                                             }
                                         }
-                                        if (dmLimit < dmCandidates.size) {
-                                            Text("显示更多结果", color = IceCyan, modifier = Modifier.clickable { dmLimit += 8 }.padding(10.dp))
+                                        if (dmLimit < sortedDmCandidates.size) {
+                                            Text("显示更多结果", color = IceCyan, modifier = Modifier.clickable { dmLimit += 20 }.padding(10.dp))
                                         }
                                     } else if (!dmSearching) {
                                         Text(
@@ -5374,3 +5402,11 @@ private fun matchTrack(
 }
 
 
+
+private fun List<com.prism.player.core.danmaku.DanmakuEpisodeCandidate>.anyIndexedOrMatch(targetEpisode: Int): Boolean {
+    forEachIndexed { index, episode ->
+        val number = DanmakuSeriesBindingLogic.extractEpisodeNumber(episode.title)
+        if ((number ?: (index + 1)) == targetEpisode) return true
+    }
+    return false
+}
