@@ -56,11 +56,13 @@ class PlaybackRegressionTest {
         val title = steps.map(HeroTransitionMath::captionReveal)
         val text = steps.map(HeroTransitionMath::detailTextReveal)
         val summary = steps.map(HeroTransitionMath::secondaryFade)
-        for (values in listOf(title, text, summary.reversed())) {
+        for (values in listOf(text, summary.reversed())) {
             org.junit.Assert.assertTrue(values.first() == 0f && values.last() == 1f)
             org.junit.Assert.assertTrue(values.zipWithNext().all { (a, b) -> b >= a && b - a < .08f })
         }
-        org.junit.Assert.assertTrue(title[72] == 0f && title[96] > .999f)
+        // Captions hand off directly at flight end so they cannot linger over the landing frame.
+        org.junit.Assert.assertTrue(title.take(70).all { it == 0f })
+        org.junit.Assert.assertTrue(title.drop(70).all { it == 1f })
         org.junit.Assert.assertTrue(steps.indices.none { text[it] > 0f && summary[it] > 0f })
     }
 
@@ -325,19 +327,19 @@ class PlaybackRegressionTest {
         assertEquals(0.5f, HeroTransitionMath.detailHeroAlpha(0.34f), 0.0001f)
         assertEquals(1.0f, HeroTransitionMath.detailHeroAlpha(0.46f), 0.0001f)
 
-        // Flight finishes at 0.70f; Detail real captions stay hidden until flight lands and fade in by 0.74f
+        // Flight finishes at 0.70f; detail captions hand off immediately at flight end.
         assertEquals(1.0f, HeroTransitionMath.flightFraction(0.70f), 0.0001f)
-        assertEquals(0.0f, HeroTransitionMath.captionArrival(0.70f), 0.0001f)
-        assertEquals(1.0f, HeroTransitionMath.captionArrival(0.74f), 0.0001f)
-        assertEquals(0.0f, HeroTransitionMath.captionReveal(0.74f), 0.0001f)
+        assertEquals(0.0f, HeroTransitionMath.captionArrival(0.699f), 0.0001f)
+        assertEquals(1.0f, HeroTransitionMath.captionArrival(0.70f), 0.0001f)
+        assertEquals(1.0f, HeroTransitionMath.captionReveal(0.70f), 0.0001f)
     }
 
-    @Test fun heroCaptionArrivalStaysHiddenDuringFlightAndFadesOnLanding() {
-        for (step in 0..700) {
+    @Test fun heroCaptionArrivalStaysHiddenDuringFlightAndSwitchesOnLanding() {
+        for (step in 0..699) {
             val hp = step / 1000f
             assertEquals(0f, HeroTransitionMath.captionArrival(hp), 0.0001f)
         }
-        assertEquals(1f, HeroTransitionMath.captionArrival(0.74f), 0.0001f)
+        assertEquals(1f, HeroTransitionMath.captionArrival(0.70f), 0.0001f)
     }
 
     @Test fun heroCloseCurvesFadeSmoothlyWithoutHomeBodyOverlap() {
