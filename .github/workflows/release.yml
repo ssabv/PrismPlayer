@@ -1,0 +1,209 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (leave empty to use v<versionName> from app/build.gradle.kts)'
+        required: false
+        default: ''
+        type: string
+      draft:
+        description: 'Create release as draft'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark release as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/wrapper-validation@v6.5.0
+
+      - uses: gradle/actions/setup-gradle@v6.5.0
+
+      - uses: android-actions/setup-android@v4.0.4
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          if [[ -z "$VERSION_NAME" || -z "$VERSION_CODE" ]]; then
+            echo "Failed to extract versionName/versionCode from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$REF_NAME"
+          elif [[ -n "${INPUT_TAG// /}" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=$TAG versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+
+      - name: Decode and verify release keystore
+        shell: bash
+        env:
+          PRISM_KEYSTORE_BASE64: ${{ secrets.PRISM_KEYSTORE_BASE64 }}
+          PRISM_STORE_PASSWORD: ${{ secrets.PRISM_STORE_PASSWORD }}
+          PRISM_KEY_ALIAS: ${{ secrets.PRISM_KEY_ALIAS }}
+          PRISM_KEY_PASSWORD: ${{ secrets.PRISM_KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/prism-release.jks
+        run: |
+          set -euo pipefail
+          for var in PRISM_KEYSTORE_BASE64 PRISM_STORE_PASSWORD PRISM_KEY_ALIAS PRISM_KEY_PASSWORD; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "Missing required GitHub Actions secret: $var" >&2
+              exit 1
+            fi
+          done
+          printf '%s' "$PRISM_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$PRISM_STORE_PASSWORD" -alias "$PRISM_KEY_ALIAS" >/dev/null
+          echo "Keystore decoded and verified successfully."
+
+      - name: Test, lint and assemble signed release APK
+        shell: bash
+        env:
+          PRISM_STORE_FILE: ${{ runner.temp }}/prism-release.jks
+          PRISM_STORE_PASSWORD: ${{ secrets.PRISM_STORE_PASSWORD }}
+          PRISM_KEY_ALIAS: ${{ secrets.PRISM_KEY_ALIAS }}
+          PRISM_KEY_PASSWORD: ${{ secrets.PRISM_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sh gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon --max-workers=2
+
+      - name: Verify signature and prepare release assets
+        id: assets
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$SRC_APK" ]]; then
+            echo "Signed release APK not found at $SRC_APK" >&2
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="${SDK_ROOT}/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$SRC_APK"
+
+          rm -rf release_out
+          mkdir -p release_out
+          APK_NAME="PrismPlayer-${TAG}-arm64-v8a.apk"
+          cp "$SRC_APK" "release_out/${APK_NAME}"
+          (cd release_out && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
+          SHA256="$(awk '{print $1}' "release_out/${APK_NAME}.sha256")"
+          SIZE_BYTES="$(wc -c < "release_out/${APK_NAME}" | tr -d ' ')"
+
+          cat > release_out/release_notes.md <<EOF
+          ## PrismPlayer ${TAG}
+
+          - **版本 / versionName**: \`${VERSION_NAME}\`
+          - **构建号 / versionCode**: \`${VERSION_CODE}\`
+          - **架构 / ABI**: \`arm64-v8a\`
+          - **最低系统**: Android 8.0+ (API 26)
+          - **安装包大小**: ${SIZE_BYTES} bytes
+          - **SHA-256**: \`${SHA256}\`
+
+          ### 构建说明
+          - 本安装包由 GitHub Actions 基于公开源码自动编译并使用独立发布证书签名，不包含任何私有服务器配置、账号凭据或第三方版权商标图标。
+          - 如需自定义图片徽章，可在「设置 → 徽章」导入本地 \`.zip\` 或 URL 徽章包。
+          - 若此前在设备上安装过本地测试签名包，因签名证书不同，首次切换需先备份配置后卸载旧包再安装。
+          - 开源许可：GPL-3.0-or-later（详见仓库 \`LICENSE\` 与 \`THIRD_PARTY_NOTICES.md\`）。
+          EOF
+
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/prism-release.jks
+        run: rm -f "$KEYSTORE_PATH"
+
+      - name: Publish or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_NAME: ${{ steps.assets.outputs.apk_name }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          APK_FILE="release_out/${APK_NAME}"
+          SHA_FILE="release_out/${APK_NAME}.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "$APK_FILE" "$SHA_FILE" --clobber
+          else
+            ARGS=(
+              release create "$TAG"
+              "$APK_FILE" "$SHA_FILE"
+              --title "PrismPlayer $TAG"
+              --notes-file "release_out/release_notes.md"
+            )
+            if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+              ARGS+=(--target "$TARGET_SHA")
+              if [[ "$INPUT_DRAFT" == "true" ]]; then
+                ARGS+=(--draft)
+              fi
+              if [[ "$INPUT_PRERELEASE" == "true" ]]; then
+                ARGS+=(--prerelease)
+              fi
+            fi
+            gh "${ARGS[@]}"
+          fi
