@@ -46,7 +46,7 @@ enum class SourceSelectStrategy(val label: String) {
 }
 
 enum class EnginePreference(val label: String, val description: String) {
-    AUTO("智能双核（推荐）", "常规流、ASS 特效字幕（libass）与 BD-ISO（188B TS 代理）优先 Media3；不兼容原盘/P5 自动切 libmpv"),
+    AUTO("智能双核（推荐）", "优先 ExoPlayer，无法播放或持续掉帧时切至 MPV 续播。原盘直通仍使用 MPV。"),
     MEDIA3("ExoPlayer (Media3)", "系统零拷贝硬解 + FFmpeg 音频软解 + libass 特效字幕 + BD-ISO 188B TS 代理直播"),
     MPV("MPV (libmpv)", "蓝光原盘 ISO 直通、多轨、ASS 特效字幕与杜比 P5 软解全能引擎")
 }

@@ -367,10 +367,14 @@ internal val LocalGlobalAmbientPalette = androidx.compose.runtime.compositionLoc
 object HeroFeatherSpec {
     val TOP_SCRIM_HEIGHT = 40.dp
 
-    const val HOME_PORTRAIT_START = 0.68f
-    const val HOME_WIDE_START = 0.66f
-    const val DETAIL_START = 0.70f
-    const val FEATHER_ZERO_END = 0.94f
+    fun carouselHeight(screenHeightDp: Int, wide: Boolean) =
+        if (wide) (screenHeightDp * 0.49f).dp.coerceIn(370.dp, 440.dp)
+        else (screenHeightDp * 0.62f).dp.coerceIn(470.dp, 560.dp)
+
+    const val HOME_PORTRAIT_START = 0.56f
+    const val HOME_WIDE_START = 0.54f
+    const val DETAIL_START = 0.59f
+    const val FEATHER_ZERO_END = 0.998f
 
     private fun buildSmoothBottomMaskBrush(
         start: Float,
@@ -382,11 +386,11 @@ object HeroFeatherSpec {
         val stops = buildList {
             add(0.00f to Color.Black)
             add(safeStart to Color.Black)
-            val steps = 12
+            val steps = 32
             for (i in 1..steps) {
                 val u = i.toFloat() / steps.toFloat()
                 val stop = safeStart + (end - safeStart) * u
-                val a = (0.5 * (1.0 + kotlin.math.cos(Math.PI * u))).toFloat().coerceIn(0f, 1f)
+                val a = (0.5 * (1.0 + kotlin.math.cos(Math.PI * u * (0.68 + 0.32 * u)))).toFloat().coerceIn(0f, 1f)
                 add(stop to Color.Black.copy(alpha = a))
             }
             add(1.00f to Color.Transparent)

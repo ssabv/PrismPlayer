@@ -309,7 +309,8 @@ data class MediaItem(
     val episodeBackdrop: String = "",
     val seasonPoster: String = "",
     val seriesStatus: String? = null,
-    val dateCreated: String? = null
+    val dateCreated: String? = null,
+    val canDownload: Boolean? = null
 ) {
     val durationMs: Long get() = runTimeTicks / 10_000L
     val resumeMs: Long get() = playbackPositionTicks / 10_000L
@@ -327,4 +328,10 @@ data class MediaItem(
             genres.isNotEmpty() -> genres.take(2).joinToString(" / ")
             else -> type
         }
+}
+
+sealed class DownloadResolveResult {
+    data class Allowed(val source: com.prism.player.core.player.MediaSource) : DownloadResolveResult()
+    data class Denied(val reason: String) : DownloadResolveResult()
+    data class Failed(val reason: String) : DownloadResolveResult()
 }

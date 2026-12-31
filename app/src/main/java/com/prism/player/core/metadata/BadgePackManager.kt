@@ -98,9 +98,16 @@ object BadgePackManager {
     val revision = androidx.compose.runtime.mutableIntStateOf(0)
     private const val PREFS = "prism_badge_packs"
     private const val KEY_CUSTOM_PACKS = "custom_packs_json"
+    const val SPECTRUM_PACK_ID = "builtin_prism_spectrum"
+    const val BORDERLESS_TYPE_PACK_ID = "builtin_prism_borderless"
     const val MONO_VECTOR_PACK_ID = "builtin_prism_mono"
-    const val DEFAULT_PACK_ID = MONO_VECTOR_PACK_ID
-    const val FROSTED_PACK_ID = "builtin_prism_frosted"
+    const val DEFAULT_PACK_ID = SPECTRUM_PACK_ID
+
+    fun isBuiltInBorderlessPack(packId: String): Boolean =
+        packId == BORDERLESS_TYPE_PACK_ID || packId == MONO_VECTOR_PACK_ID
+
+    fun isBuiltInFullSpecPack(packId: String): Boolean =
+        packId == SPECTRUM_PACK_ID || packId == BORDERLESS_TYPE_PACK_ID || packId == MONO_VECTOR_PACK_ID
 
     private val ARRAY_KEYS = listOf(
         "rules", "badges", "icons", "filters", "items", "data", "list", "tags", "mediaBadges", "badgeList"
@@ -156,28 +163,39 @@ object BadgePackManager {
             .build()
     }
 
-    /** 极简纯色：100% 原创矢量几何徽章 + 锐利单色排版，全套无底框 */
+    /** 流光色阶：100% 原创全彩缎面实心微章，画质光谱阶梯 + 全图标覆盖 */
+    val spectrumPack = BadgePack(
+        id = SPECTRUM_PACK_ID,
+        name = "流光色阶",
+        description = "全彩缎面画质色阶微章，分级图标清晰醒目",
+        isBuiltIn = true,
+        rules = emptyList()
+    )
+
+    /** 无界字标：100% 原创零外框影院级单行严格对齐纯排版字标 */
+    val borderlessTypePack = BadgePack(
+        id = BORDERLESS_TYPE_PACK_ID,
+        name = "无界字标",
+        description = "零外框单行对齐纯排版字标，随深浅主题自适应",
+        isBuiltIn = true,
+        rules = emptyList()
+    )
+
+    /** 线性图徽：100% 原创矢量线性图标 + 单色排版，全套无底框 */
     val monoVectorPack = BadgePack(
         id = MONO_VECTOR_PACK_ID,
-        name = "极简纯色",
-        description = "无底色的单色字标与线性图标，随深浅主题切换",
+        name = "线性图徽",
+        description = "极简线性图标配单色文字，随深浅主题切换",
         isBuiltIn = true,
         rules = emptyList()
     )
 
-    val defaultPack: BadgePack = monoVectorPack
-
-    val frostedPack = BadgePack(
-        id = FROSTED_PACK_ID,
-        name = "极简磨砂",
-        description = "低饱和柔和半透明玻璃质感徽章",
-        isBuiltIn = true,
-        rules = emptyList()
-    )
+    val defaultPack: BadgePack = spectrumPack
 
     fun builtInPacks(): List<BadgePack> = listOf(
-        monoVectorPack,
-        frostedPack
+        spectrumPack,
+        borderlessTypePack,
+        monoVectorPack
     )
 
     fun loadAllPacks(context: Context): List<BadgePack> = builtInPacks() + loadCustomPacks(context)
@@ -209,8 +227,8 @@ object BadgePackManager {
     }
 
     fun getPackById(context: Context, packId: String): BadgePack {
-        if (packId == "builtin_prism_text") return monoVectorPack
-        return loadAllPacks(context).firstOrNull { it.id == packId } ?: monoVectorPack
+        if (packId == "builtin_prism_text" || packId == "builtin_prism_frosted") return spectrumPack
+        return loadAllPacks(context).firstOrNull { it.id == packId } ?: defaultPack
     }
 
     /** 拉取远程徽章包 JSON 并打印脱敏诊断日志到 PrismHUD。 */
@@ -670,16 +688,6 @@ object BadgePackManager {
     }
 
     private fun computeStyle(tag: String, pack: BadgePack, isDark: Boolean, isPureGlass: Boolean): ResolvedBadgeStyle {
-        if (pack.id == FROSTED_PACK_ID) {
-            return ResolvedBadgeStyle(
-                label = tag,
-                bgColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = if (isPureGlass) 0.44f else 0.58f),
-                textColor = if (isDark) Color(0xFFE2E8F0) else Color(0xFF1F2937),
-                borderColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color(0xFF334155).copy(alpha = 0.22f),
-                iconUrl = ""
-            )
-        }
-
         val matched = bestRule(pack, tag)
         if (matched != null) {
             val isIconPrimary = matched.iconUrl.isNotBlank()
@@ -794,6 +802,14 @@ fun PrismSpecBadge(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    if (pack.id == BadgePackManager.SPECTRUM_PACK_ID) {
+        PrismSpectrumBadge(tag = tag, modifier = modifier, compact = compact, isDark = isDark)
+        return
+    }
+    if (pack.id == BadgePackManager.BORDERLESS_TYPE_PACK_ID) {
+        PrismBorderlessTypeBadge(tag = tag, modifier = modifier, compact = compact, isDark = isDark)
+        return
+    }
     if (pack.id == BadgePackManager.MONO_VECTOR_PACK_ID) {
         PrismMonoVectorBadge(tag = tag, modifier = modifier, compact = compact, isDark = isDark)
         return

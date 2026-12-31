@@ -140,6 +140,7 @@ class FeiniuMediaClient(
         } else {
             reqBuilder.get()
         }
+        if (useProbeTimeout) reqBuilder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
         val cli = if (useProbeTimeout) probeClient else httpClient
         return runCatching {
             val request = reqBuilder.build()

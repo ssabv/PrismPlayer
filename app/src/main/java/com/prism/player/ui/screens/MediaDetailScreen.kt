@@ -1,6 +1,7 @@
 package com.prism.player.ui.screens
 
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import android.content.Intent
@@ -252,7 +253,11 @@ fun MediaDetailScreen(
     val isSeries = item.type.equals("Series", ignoreCase = true)
 
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val rawCoverHeight = (screenHeightDp * 0.50f).dp.coerceIn(375.dp, 465.dp)
+    val rawCoverHeight = if (captionMotion != null) {
+        com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
+    } else (screenHeightDp * 0.55f).dp.coerceIn(405.dp, 510.dp)
+    // Let the feather continue behind the rating row without pushing the controls down.
+    val ratingOverlap = if (settings.showRatingsBar) 44.dp else 24.dp
     val coverHeight = with(density) { rawCoverHeight.toPx().roundToInt().toDp() }
 
     val inheritedAmbient = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current
@@ -448,7 +453,7 @@ fun MediaDetailScreen(
             activeStreams.joinToString(" ") { "${it.displayTitle} ${it.codec.orEmpty()} ${it.channels.orEmpty()}" }
         ).joinToString(" ").uppercase(Locale.US)
 
-        val mono = activeBadgePack.id == BadgePackManager.MONO_VECTOR_PACK_ID
+        val mono = BadgePackManager.isBuiltInFullSpecPack(activeBadgePack.id)
         val rawBadges = buildList {
             activeSpecs?.resolutionLabel?.let { add(it) }
             activeSpecs?.hdrLabel?.let { add(it) }
@@ -521,7 +526,7 @@ fun MediaDetailScreen(
             }
             val container = activeSpecs?.container?.uppercase(Locale.US)
             if (container != null && container in setOf("ISO", "MKV", "MP4", "M2TS")) {
-                if (mono || container == "ISO" || (isCustomIconPack && BadgePackManager.hasIconRule(activeBadgePack, container))) {
+                if (container == "ISO" || (isCustomIconPack && BadgePackManager.hasIconRule(activeBadgePack, container))) {
                     add(container)
                 }
             }
@@ -666,6 +671,12 @@ fun MediaDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .layout { measurable, constraints ->
+                                    val poster = measurable.measure(constraints)
+                                    layout(poster.width, (poster.height - ratingOverlap.roundToPx()).coerceAtLeast(0)) {
+                                        poster.placeRelative(0, 0)
+                                    }
+                                }
                                 .height(coverHeight)
                                 .onGloballyPositioned { coordinates ->
                                     if (coordinates.isAttached &&
@@ -696,6 +707,10 @@ fun MediaDetailScreen(
                                     .clipToBounds()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                                     .drawWithContent {
+                                        // Only one masked copy may paint the feather during a shared flight.
+                                        if (initialHeroPainter != null && heroAtRest &&
+                                            (captionMotion?.progress?.invoke() ?: 1f) < com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP
+                                        ) return@drawWithContent
                                         drawContent()
                                         drawRect(
                                             brush = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(
@@ -706,7 +721,7 @@ fun MediaDetailScreen(
                                             size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
                                             blendMode = BlendMode.DstIn
                                         )
-                                        val clearY = kotlin.math.floor(size.height * 0.95f)
+                                        val clearY = kotlin.math.floor(size.height * 0.999f)
                                         drawRect(
                                             color = Color.Transparent,
                                             topLeft = Offset(-2f, clearY),
@@ -890,7 +905,7 @@ fun MediaDetailScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 4.dp)
+                                    .padding(start = 24.dp, end = 24.dp, bottom = ratingOverlap + 4.dp)
                                     .captionTarget(captionMotion, captionMotion?.captions?.title),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -901,7 +916,7 @@ fun MediaDetailScreen(
                                         ),
                                         contentDescription = item.name,
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxWidth(0.76f).height(70.dp)
+                                        modifier = Modifier.fillMaxWidth(0.96f).height(96.dp)
                                     )
                                 } else {
                                     Text(
@@ -1000,7 +1015,7 @@ fun MediaDetailScreen(
 
                             // 按实际媒体信息绘制规格标识
                             if (settings.enableMediaBadges && coreHeaderBadges.isNotEmpty()) {
-                                val borderlessPack = activeBadgePack.id == BadgePackManager.MONO_VECTOR_PACK_ID ||
+                                val borderlessPack = BadgePackManager.isBuiltInBorderlessPack(activeBadgePack.id) ||
                                     activeBadgePack.rules.any { it.iconUrl.isNotBlank() }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(if (borderlessPack) 8.dp else 5.dp, Alignment.CenterHorizontally),
@@ -1622,11 +1637,14 @@ fun MediaDetailScreen(
                                         )
                                     }
                                 }
-                                if (onEnqueueDownload != null) {
-                                    val dlTarget = if (isSeries) selectedEpisode ?: item else item
-                                    val dlTask = remember(downloadTasks, dlTarget.id, selectedVersion?.id) {
-                                        downloadTasks.firstOrNull { it.mediaItemId == dlTarget.id }
-                                    }
+                                val dlTargetForCap = if (isSeries) selectedEpisode ?: item else item
+                                val dlAllowedByServer = (selectedVersion?.item?.canDownload ?: dlTargetForCap.canDownload ?: item.canDownload) != false
+                                val existingDlTask = remember(downloadTasks, dlTargetForCap.id, selectedVersion?.id) {
+                                    downloadTasks.firstOrNull { it.mediaItemId == dlTargetForCap.id }
+                                }
+                                if (onEnqueueDownload != null && (dlAllowedByServer || existingDlTask != null)) {
+                                    val dlTarget = dlTargetForCap
+                                    val dlTask = existingDlTask
                                     val dlPct = if (dlTask != null && dlTask.totalBytes > 0L) {
                                         (DownloadStorageLogic.computeProgressFraction(dlTask.downloadedBytes, dlTask.totalBytes) * 100f).toInt()
                                     } else 0
@@ -2459,7 +2477,10 @@ fun MediaDetailScreen(
                         color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                     )
+                    val menuDlTarget = selectedVersion?.item ?: (if (isSeries) selectedEpisode ?: item else item)
+                    val menuAllowDownload = (menuDlTarget.canDownload ?: item.canDownload) != false
                     if (onEnqueueDownload != null) {
+                        if (menuAllowDownload) {
                         DetailMenuAction(
                             icon = Icons.Rounded.Download,
                             title = if (isSeries) "离线下载本集" else "离线下载影片",
@@ -2482,6 +2503,7 @@ fun MediaDetailScreen(
                                 textSecondary = textSecondary,
                                 onClick = { showMoreMenu = false; showBatchDownloadSheet = true }
                             )
+                        }
                         }
                         if (onOpenDownloads != null) {
                             DetailMenuAction(
@@ -2882,8 +2904,6 @@ internal fun MinimalRatingsLine(
     textSecondary: Color,
     extraRatings: Map<String, Double> = emptyMap(),
     allowMdbFallback: Boolean = true,
-    maxItems: Int = Int.MAX_VALUE,
-    singleLineCompact: Boolean = false,
     onOpenUrl: (String) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -2932,11 +2952,10 @@ internal fun MinimalRatingsLine(
             add(RatingBadgeEntry("tomatoes", "$it%", it.toDouble(), null))
         }
     }
-    val shownEntries = if (maxItems < entries.size) entries.take(maxItems) else entries
-    if (shownEntries.isEmpty()) return
+    if (entries.isEmpty()) return
 
     // 始终保持单排居中（绝不折成两排），项数多时自动收紧间距以完整展示
-    val dense = singleLineCompact || shownEntries.size >= 6
+    val dense = entries.size >= 6
     val itemGap = if (dense) 6.dp else 9.dp
     val scoreFont = if (dense) 11.sp else 12.sp
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -2945,7 +2964,7 @@ internal fun MinimalRatingsLine(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {
-            shownEntries.forEach { entry ->
+            entries.forEach { entry ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -3185,11 +3204,7 @@ private fun VersionTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            val logo = Modifier.size(16.dp).clip(CircleShape)
-            if (validServerIcon(v.server.serverIcon)) AsyncImage(v.server.serverIcon, null, logo)
-            else Box(logo.background(accent.copy(alpha = .16f)), contentAlignment = Alignment.Center) {
-                Text(v.server.displayName.take(1), color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
+            PrismServerAvatar(server = v.server, size = 16.dp)
             Text(
                 text = compactTitle,
                 modifier = Modifier.weight(1f),
@@ -3280,59 +3295,64 @@ private fun VersionTile(
                 }
             }
         }
-        // 第 3 行：音轨数 & 字幕数（紧贴徽章，无多余空白）
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(11.5.dp), tint = color.copy(alpha = .66f))
-                Text(
-                    "$audioCount",
-                    color = color.copy(alpha = .82f),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
+        // 两行数据共用紧凑行高，保留徽章下方与两行之间的留白。
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(11.5.dp), tint = color.copy(alpha = .66f))
+                    Text(
+                        "$audioCount",
+                        color = color.copy(alpha = .82f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    Icon(Icons.Rounded.Subtitles, null, Modifier.size(11.5.dp), tint = color.copy(alpha = .66f))
+                    Text(
+                        "$subCount",
+                        color = color.copy(alpha = .82f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                Icon(Icons.Rounded.Subtitles, null, Modifier.size(11.5.dp), tint = color.copy(alpha = .66f))
-                Text(
-                    "$subCount",
-                    color = color.copy(alpha = .82f),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-            }
-        }
-        // 第 4 行：恢复存储图标（左）+ 码率仪表盘图标（右）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val hasSize = !sizeCompact.isNullOrBlank()
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                Icon(Icons.Rounded.Storage, null, Modifier.size(11.dp), tint = color.copy(alpha = if (hasSize) .62f else .38f))
-                Text(
-                    if (hasSize) sizeCompact!! else "暂无",
-                    color = color.copy(alpha = if (hasSize) .78f else .46f),
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-            }
-            val hasRate = !rateCompact.isNullOrBlank()
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
-                Icon(Icons.Rounded.Speed, null, Modifier.size(11.dp), tint = color.copy(alpha = if (hasRate) .62f else .38f))
-                Text(
-                    if (hasRate) rateCompact!! else "暂无",
-                    color = color.copy(alpha = if (hasRate) .78f else .46f),
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val hasSize = !sizeCompact.isNullOrBlank()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    Icon(Icons.Rounded.Storage, null, Modifier.size(11.dp), tint = color.copy(alpha = if (hasSize) .62f else .38f))
+                    Text(
+                        if (hasSize) sizeCompact else "暂无",
+                        color = color.copy(alpha = if (hasSize) .78f else .46f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+                val hasRate = !rateCompact.isNullOrBlank()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                    Icon(Icons.Rounded.Speed, null, Modifier.size(11.dp), tint = color.copy(alpha = if (hasRate) .62f else .38f))
+                    Text(
+                        if (hasRate) rateCompact else "暂无",
+                        color = color.copy(alpha = if (hasRate) .78f else .46f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
             }
         }
     }

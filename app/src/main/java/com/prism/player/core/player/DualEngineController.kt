@@ -34,7 +34,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -166,6 +165,17 @@ class DualEngineController {
         }.stateIn(scope, SharingStarted.Eagerly, media3Engine)
 
     init {
+        scope.launch {
+            media3Engine.dropFallback.collect { uri ->
+                if (currentOpenAllowsAutoFallback && _activeEngineType.value == EngineType.MEDIA3 &&
+                    uri == activeEffectiveSource?.uri && autoFallbackAttemptedForUri != uri &&
+                    media3Engine.state.value.isPlaying) {
+                    autoFallbackAttemptedForUri = uri
+                    PrismDiagLog.log("DUAL", "ExoPlayer sustained video drops for 3 windows; switching to MPV")
+                    switchEngine(EngineType.MPV)
+                }
+            }
+        }
         // 智能双核：Media3 报容器/编码不支持时自动无缝回退至 libmpv 续播
         scope.launch {
             media3Engine.state.collect { st ->
@@ -193,6 +203,8 @@ class DualEngineController {
                             err.contains("CONTAINER_UNSUPPORTED", true) ||
                             err.contains("UnrecognizedInputFormat", true) ||
                             err.contains("DECOD", true) ||
+                            err.contains("VIDEO_FRAME_PROCESS", true) ||
+                            err.contains("RENDERER", true) ||
                             err.contains("PARSING", true) ||
                             err.contains("AUDIO_TRACK", true) ||
                             err.contains("DV_P5_UNSUPPORTED", true) ||
@@ -848,13 +860,9 @@ class DualEngineController {
                 pathHint = source.pathHint
             ) || source.uri.contains(".m2ts", ignoreCase = true) ||
                 source.pathHint.contains(".m2ts", ignoreCase = true)
-            // 智能双核：Media3 已集成 libass (ASS/SSA) 与 BD-ISO 188B MPEG-TS 代理直播；
-            // 仅在 DV P5 已知拒播、无 FFmpeg 音频软解且为高危音轨、或用户强制直通蓝光原盘时路由至 libmpv。
-            val audioHint = source.defaultAudioCodecHint.lowercase(Locale.US)
-            val riskyAudioForNativeExo = !media3Engine.hasFfmpegAudioDecoder() &&
-                (audioHint.contains("truehd") || audioHint.contains("dts") || audioHint.contains("dca") || audioHint.contains("mlp"))
-            val directPassthroughDisc = isDiscOrM2ts && currentIsoPlayMode == IsoPlayMode.DIRECT_PASSTHROUGH
-            if (knownP5Rejection(source) || directPassthroughDisc || riskyAudioForNativeExo) EngineType.MPV else EngineType.MEDIA3
+            // Explicit disc passthrough requires MPV. Otherwise let Exo actually try the selected stream.
+            if (isDiscOrM2ts && currentIsoPlayMode == IsoPlayMode.DIRECT_PASSTHROUGH) EngineType.MPV
+            else EngineType.MEDIA3
         }
     }
 

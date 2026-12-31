@@ -137,7 +137,7 @@ class MediaServerClient {
 
     private fun probe(line: String): Probe? = runCatching {
         val start = android.os.SystemClock.elapsedRealtime()
-        val req = Request.Builder().url("${normalizeBaseUrl(line)}/System/Info/Public").build()
+        val req = Request.Builder().url("${normalizeBaseUrl(line)}/System/Info/Public").cacheControl(okhttp3.CacheControl.FORCE_NETWORK).build()
         probeClient.newCall(req).execute().use { response ->
             check(response.isSuccessful)
             val obj = JSONObject(response.body?.string().orEmpty())
@@ -148,11 +148,12 @@ class MediaServerClient {
         }
     }.getOrNull()
 
-    suspend fun testLineLatency(lineUrl: String): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun testLineLatency(lineUrl: String, protocol: ServerProtocol): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
-            probe(lineUrl)?.delay
-                ?: feiniuClient.probeLatency(lineUrl)
-                ?: error("无法识别媒体服务器")
+            when (protocol) {
+                ServerProtocol.FEINIU -> feiniuClient.probeLatency(lineUrl)
+                else -> probe(lineUrl)?.delay
+            } ?: error("无法识别媒体服务器")
         }
     }
 
@@ -935,6 +936,21 @@ class MediaServerClient {
         }.getOrDefault(emptyList())
     }
 
+    /** Refresh existing carousel metadata in one request, without selecting a new random batch. */
+    suspend fun fetchCurrentHeroItems(server: MediaServerConfig, ids: List<String>): List<MediaItem> =
+        withContext(Dispatchers.IO) {
+            if (ids.isEmpty()) return@withContext emptyList()
+            if (server.protocol == ServerProtocol.FEINIU) {
+                return@withContext feiniuClient.fetchItemsInView(server, null, limit = 48, startIndex = 0)
+                    .items.filter { it.id in ids }
+            }
+            val encoded = ids.joinToString(",") { android.net.Uri.encode(it) }
+            val url = "${server.effectiveBaseUrl()}/Users/${server.userId}/Items?Ids=$encoded&Recursive=true" +
+                "&EnableImages=true&EnableUserData=true&Fields=Overview,Genres,OfficialRating,ImageTags," +
+                "BackdropImageTags,CommunityRating,ProductionYear,RecursiveItemCount,ProviderIds,UserData"
+            fetchItemList(server, url)
+        }
+
     suspend fun fetchHeroRecommendationPool(
         server: MediaServerConfig,
         shuffleSeed: Long,
@@ -1543,6 +1559,135 @@ class MediaServerClient {
         )
     }
 
+    /**
+     * 正规官方离线下载解析：
+     * - Emby / Jellyfin 严格校验服务端 CanDownload 权限，仅使用官方 /Items/{itemId}/Download 接口；
+     * - 绝不绕过服务端权限回退到 /Videos/{id}/stream（302 播放流）进行“伪装播放下载”。
+     * - 飞牛影视走其自有 /api/v1/media/range 接口。
+     */
+    suspend fun resolveDownloadSource(
+        server: MediaServerConfig,
+        item: MediaItem,
+        preferredMediaSourceId: String? = null
+    ): DownloadResolveResult = withContext(Dispatchers.IO) {
+        if (server.protocol == ServerProtocol.FEINIU) {
+            return@withContext runCatching {
+                DownloadResolveResult.Allowed(feiniuClient.resolvePlaySource(server, item))
+            }.getOrElse {
+                DownloadResolveResult.Failed("获取飞牛下载地址失败：${it.message ?: "未知错误"}")
+            }
+        }
+        if (item.canDownload == false) {
+            return@withContext DownloadResolveResult.Denied("该服务器未开放下载权限")
+        }
+
+        val infoUrl = "${server.effectiveBaseUrl()}/Users/${server.userId}/Items/${item.id}?Fields=MediaSources,Path"
+        val req = Request.Builder()
+            .url(infoUrl)
+            .apply { applyAuth(this, server) }
+            .get()
+            .build()
+
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    return@use DownloadResolveResult.Denied("该服务器未开放下载权限")
+                }
+                if (!resp.isSuccessful) {
+                    return@use DownloadResolveResult.Failed("校验下载权限失败 (HTTP ${resp.code})")
+                }
+                val o = JSONObject(resp.body?.string().orEmpty())
+                // 严格遵循 Emby / Jellyfin 官方 CanDownload 字段，未明确允许则拒绝下载
+                if (!o.optBoolean("CanDownload", false)) {
+                    return@use DownloadResolveResult.Denied("该服务器未开放下载权限")
+                }
+
+                val sources = o.optJSONArray("MediaSources")
+                var selectedMs: JSONObject? = null
+                if (sources != null && sources.length() > 0) {
+                    selectedMs = sources.optJSONObject(0)
+                    if (!preferredMediaSourceId.isNullOrBlank()) {
+                        for (i in 0 until sources.length()) {
+                            val cand = sources.optJSONObject(i) ?: continue
+                            if (cand.optString("Id") == preferredMediaSourceId) {
+                                selectedMs = cand
+                                break
+                            }
+                        }
+                    }
+                }
+                val resolvedMsId = selectedMs?.optString("Id")?.takeIf { it.isNotBlank() } ?: preferredMediaSourceId
+                val containerHint = selectedMs?.optString("Container").orEmpty().ifBlank { item.techSpecs?.container.orEmpty() }
+                val pathHint = selectedMs?.optString("Path").orEmpty().ifBlank { item.filePath.orEmpty() }
+                val playbackSpecs = selectedMs?.let { parseTechSpecsForMediaSource(it) }
+                val playbackMbps = selectedMs?.optLong("Bitrate")?.takeIf { it > 0 }?.let { it / 1_000_000.0 }
+
+                val msQuery = if (!resolvedMsId.isNullOrBlank()) "MediaSourceId=$resolvedMsId&" else ""
+                val downloadUrl = "${server.effectiveBaseUrl()}/Items/${item.id}/Download?${msQuery}api_key=${server.accessToken}"
+
+                val title = if (!item.seriesName.isNullOrBlank() && item.episodeNumber != null) {
+                    "${item.seriesName} · E${item.episodeNumber} ${item.name}"
+                } else {
+                    item.name
+                }
+                val hdrTag = when {
+                    item.techSpecs?.hdrLabel?.contains("DV", true) == true ||
+                        item.techSpecs?.hdrLabel?.contains("Dolby", true) == true -> "Dolby"
+                    item.techSpecs?.hdrLabel?.contains("HDR10+", true) == true -> "HDR10+"
+                    item.techSpecs?.hdrLabel?.contains("HDR", true) == true -> "HDR"
+                    else -> ""
+                }
+                val specLine = buildList {
+                    item.year?.let { add("$it") }
+                    (playbackSpecs?.resolutionLabel ?: item.techSpecs?.resolutionLabel)?.let { add(it) }
+                    (playbackSpecs?.videoCodecLabel ?: item.techSpecs?.videoCodecLabel)?.let { add(it) }
+                    (playbackSpecs?.hdrLabel ?: item.techSpecs?.hdrLabel)?.let { add(it) }
+                    (playbackSpecs?.fpsLabel ?: item.techSpecs?.fpsLabel)?.let { add(it) }
+                    (playbackMbps ?: item.bitrateMbps)?.takeIf { it > 0.0 }?.let { add(String.format(java.util.Locale.US, "%.1fMbps", it)) }
+                }.distinct().joinToString(" · ")
+
+                val customUa = server.customUserAgent.trim()
+                val customHeaders = com.prism.player.core.player.StrmHeaderLogic.parseCustomHeaders(server.customHttpHeaders).toMutableMap()
+                if (server.accessToken.isNotBlank()) {
+                    customHeaders.putIfAbsent("X-Emby-Token", server.accessToken)
+                }
+
+                Log.i("PrismHUD", "Resolved official download [${server.protocol.label}]: $title (ms=${resolvedMsId ?: "auto"})")
+                DownloadResolveResult.Allowed(
+                    MediaSource(
+                        uri = downloadUrl,
+                        entryUri = downloadUrl,
+                        displayName = title,
+                        userAgent = customUa,
+                        authorization = "",
+                        customHeaders = customHeaders,
+                        isLocalUri = false,
+                        containerHint = containerHint,
+                        pathHint = pathHint,
+                        serverId = server.id,
+                        serverName = server.displayName,
+                        specLine = specLine,
+                        hdrTag = hdrTag,
+                        mediaItemId = item.id,
+                        mediaSourceId = resolvedMsId,
+                        seriesId = item.seriesId,
+                        seasonNumber = item.seasonNumber,
+                        episodeNumber = item.episodeNumber,
+                        imdbId = item.providerIds.imdbId,
+                        tmdbId = item.providerIds.tmdbId,
+                        serverBaseUrl = server.effectiveBaseUrl(),
+                        serverAccessToken = server.accessToken,
+                        serverUserId = server.userId,
+                        serverProtocol = server.protocol.name,
+                        thumbnailUrl = item.backdropUrl.ifBlank { item.primaryUrl }
+                    )
+                )
+            }
+        }.getOrElse { t ->
+            DownloadResolveResult.Failed("获取官方下载地址失败：${t.message ?: "网络异常"}")
+        }
+    }
+
     private fun extractDefaultAudioCodecHint(item: MediaItem): String {
         val firstAudioStream = item.streamDetails.firstOrNull { it.type.equals("Audio", ignoreCase = true) }
         val fromStream = listOfNotNull(firstAudioStream?.codec, firstAudioStream?.displayTitle)
@@ -1933,7 +2078,8 @@ class MediaServerClient {
             isFavorite = userData?.optBoolean("IsFavorite", false) == true,
             lastPlayedAtMs = ContinueWatchingLogic.parseIso8601ToEpochMs(userData?.optString("LastPlayedDate")),
             seriesStatus = o.optString("Status").takeIf { it.isNotBlank() },
-            dateCreated = o.optString("DateCreated").takeIf { it.isNotBlank() }
+            dateCreated = o.optString("DateCreated").takeIf { it.isNotBlank() },
+            canDownload = if (o.has("CanDownload") && !o.isNull("CanDownload")) o.optBoolean("CanDownload") else null
         )
 
         return if (includeDetails || o.has("MediaSources")) {

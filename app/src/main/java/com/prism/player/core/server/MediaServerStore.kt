@@ -159,7 +159,7 @@ class MediaServerStore(context: Context) {
     private var browseJob: Job? = null
 
     init {
-        // A restored home is already usable. Do not immediately replace it on launch.
+        // Show the cache immediately. The first foreground event refreshes server content.
         val server = activeServer.value
         if (server != null) {
             val snapshot = HomeSnapshotCache.load(appContext, server.id)
@@ -167,7 +167,7 @@ class MediaServerStore(context: Context) {
                     snapshot.heroItems.isNotEmpty(), snapshot.libraryShelves.isNotEmpty()
                 )) {
                 _resumeItems.value = snapshot?.resumeItems.orEmpty()
-                refreshActiveServer()
+                refreshActiveServer(refreshStats = false)
             } else {
                 _heroItems.value = snapshot.heroItems
                 _resumeItems.value = snapshot.resumeItems
@@ -226,7 +226,7 @@ class MediaServerStore(context: Context) {
                 val authed = client.authenticate(baseUrl, protocol, displayName, username, password).copy(backupUrls = backups, autoFailover = auto, remark = remark.trim(), serverIcon = icon)
                 val withStats = client.pingAndStats(authed)
                 repo.upsert(withStats, setActive = true)
-                refreshActiveServer()
+                refreshActiveServer(refreshStats = false)
                 withStats
             }
             _isLoading.value = false
@@ -252,33 +252,41 @@ class MediaServerStore(context: Context) {
         repo.pinToTop(serverId)
     }
 
-    suspend fun testServerLine(lineUrl: String): Result<Long> = client.testLineLatency(lineUrl)
+    suspend fun testServerLine(lineUrl: String, protocol: ServerProtocol): Result<Long> = client.testLineLatency(lineUrl, protocol)
 
     suspend fun testServerConnectionWithFailover(server: MediaServerConfig): Pair<Boolean, String> {
         val latest = repo.servers.value.firstOrNull { it.id == server.id } ?: server
         val currentUrl = latest.effectiveBaseUrl()
-        val firstRes = testServerLine(currentUrl)
+        val firstRes = client.testLineLatency(currentUrl, latest.protocol)
         val firstOk = firstRes.getOrNull()
         if (firstOk != null) {
-            updateServer(latest.copy(lastPingMs = firstOk))
+            if (latest in repo.servers.value) repo.upsert(latest.copy(lastPingMs = firstOk))
             return true to "${latest.displayName} 连接正常（${firstOk}ms）"
+        }
+        fun markUnreachable() {
+            if (latest in repo.servers.value) repo.upsert(latest.copy(
+                lastPingMs = com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE
+            ))
         }
         val firstErr = firstRes.exceptionOrNull()
         val lines = latest.allLines()
         if (lines.size > 1) {
             for (idx in lines.indices) {
                 if (idx == latest.activeLineIndex) continue
-                val res = testServerLine(lines[idx])
+                val res = client.testLineLatency(lines[idx], latest.protocol)
                 val ms = res.getOrNull()
                 if (ms != null) {
-                    updateServer(latest.copy(activeLineIndex = idx, lastPingMs = ms))
-                    if (activeServer.value?.id == latest.id) refreshActiveServer()
+                    if (latest !in repo.servers.value) return false to "服务器配置已变更"
+                    repo.upsert(latest.copy(activeLineIndex = idx, lastPingMs = ms))
+                    if (activeServer.value?.id == latest.id) refreshActiveServer(refreshStats = false)
                     val label = if (idx == 0) "主线路" else "备用线路 $idx"
                     return true to "${latest.displayName} 当前线路故障，已自动切换至$label（${ms}ms）"
                 }
             }
+            markUnreachable()
             return false to "${latest.displayName} 全部 ${lines.size} 条线路均连接失败：${firstErr?.message ?: "不可达"}"
         }
+        markUnreachable()
         return false to "连接失败：${firstErr?.message ?: "不可达"}"
     }
 
@@ -316,7 +324,9 @@ class MediaServerStore(context: Context) {
         }
     }
 
-    fun refreshActiveServer(forceRefreshHero: Boolean = false) {
+    private var homeRefreshGeneration = 0L
+
+    fun refreshActiveServer(forceRefreshHero: Boolean = false, refreshStats: Boolean = true, foreground: Boolean = false) {
         val server = repo.servers.value.firstOrNull { it.id == repo.activeServerId.value } ?: activeServer.value ?: run {
             _views.value = emptyList()
             _libraryShelves.value = emptyList()
@@ -327,17 +337,19 @@ class MediaServerStore(context: Context) {
         if (server.accessToken.isBlank()) return
         if (forceRefreshHero && _homePullRefreshing.value) return
         if (forceRefreshHero) _homePullRefreshing.value = true
+        val generation = ++homeRefreshGeneration
         scope.launch {
             _isLoading.value = true
             runCatching {
-                val updated = client.pingAndStats(server)
+                val updated = if (refreshStats) client.pingAndStats(server) else server
                 if (repo.activeServerId.value != server.id) return@runCatching
-                if (repo.servers.value.firstOrNull { it.id == server.id } == server) repo.upsert(updated, setActive = false)
+                if (refreshStats && server in repo.servers.value) repo.upsert(updated, setActive = false)
                 val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                 // Timed rotation belongs to refreshHeroBatchSilently, never to foreground sync.
                 val shouldRefreshHeroPool = forceRefreshHero || _heroItems.value.isEmpty()
 
                 val fetchedViews = client.fetchViews(updated)
+                if (foreground && fetchedViews.isEmpty() && _libraryShelves.value.isNotEmpty()) return@runCatching
                 val rawResume = client.fetchResumeItems(updated)
                 val newNextUp = client.fetchNextUpItems(updated)
                 val mergedResume = ContinueWatchingLogic.mergeContinueWatchingQueue(
@@ -351,34 +363,35 @@ class MediaServerStore(context: Context) {
                     client.fetchHeroRecommendationPool(updated, shuffleSeed = seed, excludeIds = prevIds)
                         .ifEmpty { client.fetchLatestItems(updated) }
                         .ifEmpty { mergedResume.take(6) }
-                } else {
-                    _heroItems.value.ifEmpty { client.fetchLatestItems(updated).ifEmpty { mergedResume.take(6) } }
+                } else emptyList()
+                val newShelves = fetchedViews.chunked(3).flatMap { batch ->
+                    if (generation != homeRefreshGeneration) return@runCatching
+                    batch.map { view -> async { client.fetchShelfItems(updated, view, limit = 12) } }.awaitAll()
+                }.filter { it.items.isNotEmpty() }
+                if (foreground && newShelves.isEmpty() && _libraryShelves.value.isNotEmpty()) return@runCatching
+                val refreshed = newShelves.flatMap { it.items }.associateByTo(mutableMapOf()) { it.id }
+                if (!shouldRefreshHeroPool) {
+                    val missing = _heroItems.value.map { it.id }.filterNot { it in refreshed }
+                    client.fetchCurrentHeroItems(updated, missing).associateByTo(refreshed) { it.id }
                 }
-                val newShelves = fetchedViews.map { view ->
-                    async { client.fetchShelfItems(updated, view, limit = 12) }
-                }.awaitAll().filter { it.items.isNotEmpty() }
 
-                if (repo.activeServerId.value != updated.id || repo.servers.value.none { it.id == updated.id && it.accessToken == updated.accessToken }) return@runCatching
+                if (generation != homeRefreshGeneration || repo.activeServerId.value != updated.id || repo.servers.value.none { it.id == updated.id && it.accessToken == updated.accessToken }) return@runCatching
                 _views.value = fetchedViews
                 _nextUpItems.value = newNextUp
-                // Diff before emitting so unchanged sections never flicker or recompose!
-                if (!holdResumeOrderForPlayer && resumeFingerprint(_resumeItems.value) != resumeFingerprint(mergedResume)) {
-                    _resumeItems.value = mergedResume
-                }
-                if (shouldRefreshHeroPool || heroFingerprint(_heroItems.value) != heroFingerprint(newHero)) {
-                    _heroItems.value = newHero
-                }
+                // StateFlow compares the entire model, including order, artwork tags, titles and metadata.
+                if (!holdResumeOrderForPlayer) _resumeItems.value = mergedResume
                 if (shouldRefreshHeroPool && newHero.isNotEmpty()) {
+                    _heroItems.value = newHero
                     _heroLastRefreshElapsedMs.value = android.os.SystemClock.elapsedRealtime()
+                } else {
+                    _heroItems.value = _heroItems.value.map { refreshed[it.id] ?: it }
                 }
-                if (shelvesFingerprint(_libraryShelves.value) != shelvesFingerprint(newShelves)) {
-                    _libraryShelves.value = newShelves
-                }
-                HomeSnapshotCache.save(appContext, updated.id, HomeSnapshotData(newHero, mergedResume, newShelves, todayKey))
+                _libraryShelves.value = newShelves
+                HomeSnapshotCache.save(appContext, updated.id, HomeSnapshotData(_heroItems.value, _resumeItems.value, newShelves, todayKey))
             }.onFailure {
-                _statusMessage.value = "刷新失败: ${it.message}"
+                if (generation == homeRefreshGeneration) _statusMessage.value = "刷新失败: ${it.message}"
             }
-            _isLoading.value = false
+            if (generation == homeRefreshGeneration) _isLoading.value = false
         }.invokeOnCompletion {
             if (forceRefreshHero) _homePullRefreshing.value = false
         }
@@ -1184,6 +1197,20 @@ class MediaServerStore(context: Context) {
         return client.resolvePlaySource(route, item, preferredMediaSourceId)
     }
 
+    suspend fun resolveDownloadSource(
+        item: MediaItem,
+        explicitServer: MediaServerConfig? = null,
+        preferredMediaSourceId: String? = null
+    ): DownloadResolveResult {
+        val server = explicitServer
+            ?: repo.servers.value.firstOrNull { it.id == item.serverId }
+            ?: activeServer.value
+            ?: return DownloadResolveResult.Failed("未找到关联的媒体服务器")
+        val latest = repo.servers.value.firstOrNull { it.id == server.id } ?: server
+        val route = client.playbackRoute(latest)
+        return client.resolveDownloadSource(route, item, preferredMediaSourceId)
+    }
+
     fun exportServersJson(): JSONObject = repo.exportJson()
 
     fun importServersJson(root: JSONObject): Int {
@@ -1235,7 +1262,7 @@ class MediaServerStore(context: Context) {
         val activeId = root.optString("activeServerId", "").takeIf { it.isNotBlank() }
         repo.replaceAll(parsed, activeId)
         refreshAllPings()
-        refreshActiveServer()
+        refreshActiveServer(refreshStats = false)
         return parsed.size
     }
 
@@ -1578,22 +1605,12 @@ class MediaServerStore(context: Context) {
         )
     }
 
-    /**
-     * App 回到前台时自动从服务器拉取最新的已观看/收藏/续播状态（12 秒节流防抖）。
-     */
-    private var firstForeground = true
-
+    // Refresh the active server's content, including existing shelves. Never run speed tests here.
     fun syncActiveServerOnForeground() {
-        if (firstForeground) {
-            firstForeground = false
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now - lastForegroundSyncMs < 12_000L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastForegroundSyncMs != 0L && now - lastForegroundSyncMs < 12_000L) return
         lastForegroundSyncMs = now
-        activeServer.value?.let { active ->
-            if (!_isLoading.value) scope.launch { refreshResumeAndNextUpForServer(active) }
-        }
+        if (!_isLoading.value) refreshActiveServer(refreshStats = false, foreground = true)
         val topEntry = _detailEntries.value.lastOrNull() ?: return
         val server = repo.servers.value.firstOrNull { it.id == topEntry.item.serverId }
             ?: activeServer.value ?: return
@@ -1636,18 +1653,9 @@ class MediaServerStore(context: Context) {
         }
     }
 
-    private fun heroFingerprint(items: List<MediaItem>): String =
-        items.joinToString("|") { "${it.id}:${it.primaryTag}:${it.backdropTag}:${it.name}:${it.isPlayed}:${it.isFavorite}:${it.posterUpdateCount}" }
-
     private fun resumeFingerprint(items: List<MediaItem>): String =
         items.joinToString("|") { "${it.id}:${it.playbackPositionTicks}:${it.lastPlayedAtMs}:${it.backdropTag}:${it.isPlayed}" }
 
-    private fun shelvesFingerprint(shelves: List<MediaLibraryShelf>): String =
-        shelves.joinToString(";") { s ->
-            "${s.view.id}:${s.totalCount}:" + s.items.joinToString(",") {
-                "${it.id}:${it.primaryTag}:${it.episodeCount ?: 0}:${it.isPlayed}:${it.isFavorite}:${it.posterUpdateCount}"
-            }
-        }
 }
 
 data class DetailStackEntry(

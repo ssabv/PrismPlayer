@@ -300,8 +300,12 @@ object PrismDownloadManager {
                 .url(task.sourceUri)
                 .tag(EntryOriginTag::class.java, EntryOriginTag(task.entryUri.ifBlank { task.sourceUri }))
                 .header("User-Agent", task.userAgent.ifBlank { PRISM_DEFAULT_USER_AGENT })
+            val isSameOriginEntry = sameOrigin(task.sourceUri, task.entryUri.ifBlank { task.sourceUri })
             task.customHeaders.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    val isAuthHeader = k.equals("X-Emby-Token", true) || k.equals("X-MediaBrowser-Token", true) || k.equals("Authorization", true)
+                    if (!isAuthHeader || isSameOriginEntry) reqBuilder.header(k, v)
+                }
             }
             if (task.authorization.isNotBlank() && sameOrigin(task.sourceUri, task.entryUri.ifBlank { task.sourceUri })) {
                 reqBuilder.header("Authorization", task.authorization)
@@ -313,7 +317,12 @@ object PrismDownloadManager {
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) {
-                    throw IllegalStateException("HTTP ${resp.code}")
+                    val msg = when (resp.code) {
+                        401, 403 -> "服务器未开放下载权限 (HTTP ${resp.code})"
+                        404, 405, 501 -> "该媒体不支持官方下载接口 (HTTP ${resp.code})"
+                        else -> "HTTP ${resp.code}"
+                    }
+                    throw IllegalStateException(msg)
                 }
                 val isPartial = resp.code == 206 && existingBytes > 0L
                 val body = resp.body ?: throw IllegalStateException("空响应体")

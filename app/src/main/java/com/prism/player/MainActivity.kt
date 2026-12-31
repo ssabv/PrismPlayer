@@ -611,13 +611,17 @@ private fun PrismApp(
     var showDownloadsScreen by remember { mutableStateOf(false) }
     val enqueueDownloadItem: (MediaItem, MediaServerConfig?, String?) -> Unit = { item, explicitServer, preferredMsId ->
         scope.launch {
-            val resolved = serverStore.resolvePlaySource(item, explicitServer, preferredMsId)
-                ?: serverStore.buildPlaySource(item)
-            if (resolved == null) {
-                Toast.makeText(context, "未找到可下载的播放地址", Toast.LENGTH_SHORT).show()
-            } else {
-                val (_, added) = PrismDownloadManager.enqueue(item, resolved)
-                Toast.makeText(context, if (added) "已加入离线下载" else "已在下载列表", Toast.LENGTH_SHORT).show()
+            when (val res = serverStore.resolveDownloadSource(item, explicitServer, preferredMsId)) {
+                is com.prism.player.core.server.DownloadResolveResult.Allowed -> {
+                    val (_, added) = PrismDownloadManager.enqueue(item, res.source)
+                    Toast.makeText(context, if (added) "已加入离线下载" else "已在下载列表", Toast.LENGTH_SHORT).show()
+                }
+                is com.prism.player.core.server.DownloadResolveResult.Denied -> {
+                    Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                }
+                is com.prism.player.core.server.DownloadResolveResult.Failed -> {
+                    Toast.makeText(context, res.reason, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -1198,16 +1202,16 @@ private fun PrismApp(
                         onUpdateServer = { config, verified -> serverStore.updateServer(config, verified) },
                         onRemoveServer = { serverStore.removeServer(it) },
                         onPinServer = { serverStore.pinServerToTop(it) },
-                        onTestServerLine = { lineUrl -> serverStore.testServerLine(lineUrl) },
+                        onTestServerLine = serverStore::testServerLine,
                         onTestServerConnection = { srv -> serverStore.testServerConnectionWithFailover(srv) },
                         onSwitchNextLine = { serverStore.switchToNextLine(it) },
                         onRefreshServers = {
                             serverStore.refreshAllPings()
-                            serverStore.refreshActiveServer()
+                            serverStore.refreshActiveServer(refreshStats = false)
                         },
                         onRefreshServersWithSummary = {
                             val res = serverStore.refreshAllPingsWithSummary()
-                            serverStore.refreshActiveServer()
+                            serverStore.refreshActiveServer(refreshStats = false)
                             res
                         },
                         onOpenDiagnosticsLab = {

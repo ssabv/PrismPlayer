@@ -5,6 +5,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackRegressionTest {
+    @Test fun sustainedDropsRequireThreeBadWindowsAfterWarmup() {
+        val monitor = SustainedFrameDrops()
+        for (i in 0..3) assertTrue(!monitor.sample(i * 2000L, i * 45, i * 5))
+        assertTrue(monitor.sample(8000L, 180, 20))
+        assertTrue(!monitor.sample(10000L, 225, 25))
+    }
+
+    @Test fun isolatedDropsSeeksAndCounterChangesDoNotSwitchEngine() {
+        val monitor = SustainedFrameDrops()
+        var rendered = 0
+        var dropped = 0
+        for ((i, loss) in listOf(0, 23, 9, 8, 0, 7, 9, 7, 7, 6, 0).withIndex()) {
+            if (i == 7) monitor.reset()
+            rendered += 50 - loss
+            dropped += loss
+            assertTrue(!monitor.sample(i * 2000L, rendered, dropped))
+        }
+        assertTrue(!monitor.sample(22000L, 0, 0))
+        assertTrue(!monitor.sample(30000L, 4, 10))
+    }
+
+    @Test fun highFrameRatesUseTheDroppedRatio() {
+        val monitor = SustainedFrameDrops()
+        for (i in 0..8) assertTrue(!monitor.sample(i * 2000L, i * 111, i * 9))
+    }
+
+
     @Test fun launchKeepsRestoredHomeAndOnlyLoadsMissingContent() {
         assertTrue(HeroBatchRefreshLogic.needsInitialLoad(false, false))
         assertTrue(!HeroBatchRefreshLogic.needsInitialLoad(true, true))

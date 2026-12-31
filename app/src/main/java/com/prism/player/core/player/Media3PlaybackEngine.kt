@@ -178,6 +178,7 @@ class Media3PlaybackEngine : PlaybackEngine {
     @Volatile
     private var autoFallbackAllowedForCurrentOpen: Boolean = false
     fun setAutoFallbackAllowed(allowed: Boolean) {
+        if (autoFallbackAllowedForCurrentOpen != allowed) frameDrops.reset()
         autoFallbackAllowedForCurrentOpen = allowed
     }
 
@@ -199,7 +200,6 @@ class Media3PlaybackEngine : PlaybackEngine {
 
     @Volatile
     private var ffmpegAudioAvailable: Boolean = false
-    fun hasFfmpegAudioDecoder(): Boolean = ffmpegAudioAvailable
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -265,6 +265,25 @@ class Media3PlaybackEngine : PlaybackEngine {
     private var videoFps: String = "-"
     private var colorInfoText: Triple<String, String, String> = Triple("-", "-", "-")
     private var droppedFramesTotal: Long = 0L
+    private val frameDrops = SustainedFrameDrops()
+    private val _dropFallback = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
+    internal val dropFallback: kotlinx.coroutines.flow.SharedFlow<String> = _dropFallback
+
+    private fun checkSustainedDrops(player: ExoPlayer) {
+        val current = _state.value
+        val uri = current.currentSource?.uri
+        val counters = player.videoDecoderCounters
+        if (!autoFallbackAllowedForCurrentOpen || !player.isPlaying || !current.firstFrameRendered ||
+            attachedSurface?.isValid != true || counters == null || uri == null || current.errorMessage != null) {
+            frameDrops.reset()
+            return
+        }
+        counters.ensureUpdated()
+        if (frameDrops.sample(android.os.SystemClock.elapsedRealtime(),
+                counters.renderedOutputBufferCount, counters.droppedBufferCount)) {
+            _dropFallback.tryEmit(uri)
+        }
+    }
     private var lastHudLogMs: Long = 0L
     private val openSeq = AtomicLong(0L)
     @Volatile
@@ -989,6 +1008,7 @@ class Media3PlaybackEngine : PlaybackEngine {
 
             externalSubtitles.clear()
             _hasActiveAssTrack.value = false
+            frameDrops.reset()
             droppedFramesTotal = 0L
             outputMapping = "等待解码"
             videoDecoderName = "-"
@@ -1167,6 +1187,7 @@ class Media3PlaybackEngine : PlaybackEngine {
 
     override fun setSpeed(speed: Float) {
         runOnMain {
+            frameDrops.reset()
             exoPlayer?.playbackParameters = PlaybackParameters(speed)
             _state.update { it.copy(speed = speed) }
             addLog("info", "media3", "倍速切换为 ${speed}x")
@@ -1551,6 +1572,7 @@ class Media3PlaybackEngine : PlaybackEngine {
                                 "a=${_state.value.audioTracks.size - 1} s=${_state.value.subtitleTracks.size - 1}"
                         )
                     }
+                    checkSustainedDrops(p)
                 }
                 delay(500L)
             }
@@ -1851,11 +1873,16 @@ class Media3PlaybackEngine : PlaybackEngine {
             checkAudioTracksPlayable()
         }
 
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) frameDrops.reset()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
+            frameDrops.reset()
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
                 reason == Player.DISCONTINUITY_REASON_REMOVE

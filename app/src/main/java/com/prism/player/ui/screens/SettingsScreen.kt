@@ -784,7 +784,11 @@ private fun SettingsSubPage(
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 val matchedSlots = remember(currentPack) {
-                                    if (currentPack.id == BadgePackManager.MONO_VECTOR_PACK_ID) com.prism.player.core.metadata.MonoSpecs.marks.keys.toList()
+                                    if (BadgePackManager.isBuiltInFullSpecPack(currentPack.id)) {
+                                        val allKeys = com.prism.player.core.metadata.MonoSpecs.marks.keys.toList()
+                                        if (currentPack.id == BadgePackManager.MONO_VECTOR_PACK_ID) allKeys
+                                        else allKeys.filterNot { it in setOf("MKV", "MP4", "M2TS") }
+                                    }
                                     else if (currentPack.isBuiltIn) BadgePackManager.STANDARD_SPEC_SLOTS
                                     else BadgePackManager.STANDARD_SPEC_SLOTS.filter { BadgePackManager.hasIconRule(currentPack, it) }
                                 }
@@ -1155,7 +1159,7 @@ private fun SettingsSubPage(
                                 subtitle = settings.enginePreference.description,
                                 selectedLabel = settings.enginePreference.label,
                                 options = listOf(
-                                    Triple(EnginePreference.AUTO, "智能双核（推荐）", "常规流、ASS 特效字幕（libass）与 BD-ISO（188B TS 代理）优先 Media3；不兼容原盘/P5 自动切 libmpv"),
+                                    Triple(EnginePreference.AUTO, "智能双核（推荐）", EnginePreference.AUTO.description),
                                     Triple(EnginePreference.MEDIA3, "ExoPlayer (Media3)", "系统零拷贝硬解 + FFmpeg 音频软解 + libass 特效字幕 + BD-ISO 188B TS 代理直播"),
                                     Triple(EnginePreference.MPV, "MPV (libmpv)", "蓝光原盘 ISO 直通、多轨、ASS 特效字幕与杜比 P5 软解全能引擎")
                                 ),

@@ -3338,7 +3338,7 @@ fun PlayerScreen(
                                     EnginePreference.MPV -> "锁定 MPV"
                                 }
                                 MenuSelectRow(name, when (pref) {
-                                    EnginePreference.AUTO -> "智能双核，按片源自动切换"
+                                    EnginePreference.AUTO -> "智能双核，优先 ExoPlayer，播放失败或持续掉帧时切换 MPV"
                                     EnginePreference.MEDIA3 -> if (p5) "尝试 ExoPlayer 杜比映射" else "优先使用 ExoPlayer 硬解"
                                     else -> "仅使用 MPV，不自动换核"
                                 }, selection == pref) {

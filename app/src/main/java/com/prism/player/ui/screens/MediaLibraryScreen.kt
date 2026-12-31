@@ -232,11 +232,7 @@ fun MediaLibraryScreen(
     val screenWidthDp = configuration.screenWidthDp
     val screenHeightDp = configuration.screenHeightDp
     val isWideHero = settings.heroStyle == com.prism.player.core.settings.HeroStyle.BACKDROP_WIDE
-    val rawHeroHeight = if (isWideHero) {
-        (screenHeightDp * 0.49f).dp.coerceIn(370.dp, 440.dp)
-    } else {
-        (screenHeightDp * 0.62f).dp.coerceIn(470.dp, 560.dp)
-    }
+    val rawHeroHeight = com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, isWideHero)
     val heroHeight = with(density) { rawHeroHeight.toPx().roundToInt().toDp() }
     val heroHeightPx = with(density) { heroHeight.toPx().coerceAtLeast(1f) }
 
@@ -544,7 +540,7 @@ fun MediaLibraryScreen(
                                             size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
                                             blendMode = BlendMode.DstIn
                                         )
-                                        val clearY = kotlin.math.floor(size.height * 0.95f)
+                                        val clearY = kotlin.math.floor(size.height * 0.999f)
                                         drawRect(
                                             color = Color.Transparent,
                                             topLeft = Offset(-2f, clearY),
@@ -730,7 +726,7 @@ fun MediaLibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .captureCaption(captions.title, heroPosterVisible)
-                                                .height(62.dp),
+                                                .height(82.dp),
                                             contentAlignment = Alignment.BottomCenter
                                         ) {
                                             if (!item.logoUrl.isNullOrBlank()) {
@@ -766,8 +762,7 @@ fun MediaLibraryScreen(
                                                         contentDescription = item.name,
                                                         contentScale = ContentScale.Fit,
                                                         modifier = Modifier
-                                                            .fillMaxWidth(0.76f)
-                                                            .height(62.dp)
+                                                            .fillMaxWidth(0.82f).height(82.dp)
                                                             .graphicsLayer { alpha = logoAlpha }
                                                     )
                                                 }
@@ -864,9 +859,7 @@ fun MediaLibraryScreen(
                                                 MinimalRatingsLine(
                                                     ratingItem, activeHeroBundle?.ratings, settings, heroTextPrimary, heroTextSecondary,
                                                     extraRatings = activeHeroBundle?.extra.orEmpty(),
-                                                    allowMdbFallback = false,
-                                                    maxItems = 6,
-                                                    singleLineCompact = false
+                                                    allowMdbFallback = false
                                                 ) { url ->
                                                     runCatching { handler.openUri(url) }
                                                 }
@@ -1720,6 +1713,7 @@ private fun PosterShelfCard(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val poster = remember(item.primaryUrl, item.primaryTag, item.backdropUrl) { mutableStateOf<androidx.compose.ui.graphics.painter.Painter?>(null) }
     var cardRect by remember { mutableStateOf<Rect?>(null) }
     val interactionSource = remember { MutableInteractionSource() }
     Column(
@@ -1741,6 +1735,7 @@ private fun PosterShelfCard(
                             rect = it,
                             cornerRadiusDp = 15f,
                             imageUrl = item.primaryUrl.ifBlank { item.backdropUrl },
+                            heroPainter = poster.value,
                             scopeKey = "home_${item.id}"
                         )
                     }
@@ -1753,6 +1748,7 @@ private fun PosterShelfCard(
                             rect = it,
                             cornerRadiusDp = 15f,
                             imageUrl = item.primaryUrl.ifBlank { item.backdropUrl },
+                            heroPainter = poster.value,
                             scopeKey = "home_${item.id}"
                         )
                     }
@@ -1787,6 +1783,7 @@ private fun PosterShelfCard(
                     sizeTier = "w600"
                 ),
                 contentDescription = item.name,
+                onSuccess = { poster.value = it.painter },
                 contentScale = ContentScale.Crop,
                 filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize()

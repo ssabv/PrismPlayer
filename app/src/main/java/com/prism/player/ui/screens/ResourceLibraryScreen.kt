@@ -150,9 +150,9 @@ fun ResourceLibraryScreen(
     onUpdateServer: (MediaServerConfig, Boolean) -> Unit = { _, _ -> },
     onRemoveServer: (String) -> Unit,
     onPinServer: (String) -> Unit = {},
-    onTestServerLine: suspend (String) -> Result<Long> = { Result.failure(IllegalStateException("未接入测速")) },
+    onTestServerLine: suspend (String, ServerProtocol) -> Result<Long>,
     onTestServerConnection: suspend (MediaServerConfig) -> Pair<Boolean, String> = { srv ->
-        onTestServerLine(srv.effectiveBaseUrl()).fold(
+        onTestServerLine(srv.effectiveBaseUrl(), srv.protocol).fold(
             onSuccess = { ms -> true to "${srv.displayName} 连接正常（${ms}ms）" },
             onFailure = { err -> false to "连接失败：${err.message}" }
         )
@@ -472,9 +472,10 @@ fun ResourceLibraryScreen(
                                     val isEmby = s.protocol == ServerProtocol.EMBY
                                     val glowColor = if (isEmby) Color(0xFF22C55E) else Color(0xFF6366F1)
                                     val selected = s.id == activeServer?.id
+                                    val responseMs = s.lastPingMs
                                     val statusDot = when {
-                                        s.lastPingMs in 1..250 -> PrismColors.Success
-                                        s.lastPingMs > 250 -> PrismColors.Warning
+                                        responseMs in 1..250 -> PrismColors.Success
+                                        responseMs > 250 -> PrismColors.Warning
                                         else -> Color(0xFF94A3B8)
                                     }
                                     val lineCount = s.allLines().size
@@ -483,6 +484,7 @@ fun ResourceLibraryScreen(
                                         server = s,
                                         title = if (s.accessToken.isBlank()) "登录失效 · ${s.displayName}" else s.displayName,
                                         statusDotColor = statusDot,
+                                        responseMs = responseMs,
                                         icon = if (isEmby) Icons.Rounded.SmartDisplay else Icons.Rounded.Dns,
                                         glowColor = glowColor,
                                         isSelected = selected,
@@ -721,7 +723,7 @@ fun ResourceLibraryScreen(
                                                 scope.launch {
                                                     val url = serverUrl
                                                     latency = "测速中…"
-                                                    val result = onTestServerLine(url.trim())
+                                                    val result = onTestServerLine(url.trim(), protocol)
                                                     if (url == address.url) latency = result.fold({ "$it ms" }, { "连接失败" })
                                                 }
                                             }
@@ -838,7 +840,7 @@ fun ResourceLibraryScreen(
 internal fun ServerEditorSubPage(
     server: MediaServerConfig,
     onVerifyEdit: suspend (MediaServerConfig, String) -> MediaServerConfig,
-    onTestLine: suspend (String) -> Result<Long>,
+    onTestLine: suspend (String, ServerProtocol) -> Result<Long>,
     onSave: (MediaServerConfig, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
@@ -881,7 +883,7 @@ internal fun ServerEditorSubPage(
         if (url.isNotBlank()) {
             lineTestStatus = lineTestStatus + (idx to "测速中...")
             scope.launch {
-                val res = onTestLine(url.trim())
+                val res = onTestLine(url.trim(), editProtocol)
                 val msg = res.fold(
                     onSuccess = { ms -> "✓ ${ms}ms" },
                     onFailure = { err -> "✗ ${err.message?.take(24) ?: "失败"}" }
@@ -1480,6 +1482,7 @@ private fun AmbientServerCard(
     server: MediaServerConfig,
     title: String,
     statusDotColor: Color,
+    responseMs: Long,
     icon: ImageVector,
     glowColor: Color,
     isSelected: Boolean,
@@ -1591,15 +1594,15 @@ private fun AmbientServerCard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     when {
-                        server.lastPingMs >= 0L -> "${server.lastPingMs} ms"
-                        server.lastPingMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE -> "连接超时"
+                        responseMs >= 0L -> "${responseMs} ms"
+                        responseMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE -> "连接失败"
                         else -> "待测速"
                     },
                     color = when {
-                        server.lastPingMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE ->
+                        responseMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE ->
                             if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828)
-                        server.lastPingMs < 0L -> textSecondary
-                        server.lastPingMs > 250 -> if (isDark) Color(0xFFFFC66B) else Color(0xFF924700)
+                        responseMs < 0L -> textSecondary
+                        responseMs > 250 -> if (isDark) Color(0xFFFFC66B) else Color(0xFF924700)
                         isDark -> Color(0xFF68E4A2)
                         else -> Color(0xFF087748)
                     },

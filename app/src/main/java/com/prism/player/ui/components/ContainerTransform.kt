@@ -94,7 +94,6 @@ import androidx.compose.ui.util.lerp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.prism.player.core.cache.ImageCacheHelper
@@ -174,7 +173,8 @@ private val StandardEmphasizedEasing = CubicBezierEasing(0.16f, 0.90f, 0.20f, 1.
 private val StandardExitEasing = CubicBezierEasing(0.24f, 0.08f, 0.16f, 1.0f)
 private val HeroSceneEasing = CubicBezierEasing(0.24f, 0.10f, 0.22f, 1.0f)
 private val HeroEnterEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
-private val HeroCloseEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+private val CardEnterEasing = CubicBezierEasing(0.24f, 0.06f, 0.18f, 1f)
+private val CardExitEasing = CubicBezierEasing(0.20f, 0.04f, 0.20f, 1f)
 
 private fun mixRect(a: Rect, b: Rect, p: Float): Rect {
     val t = p.coerceIn(0f, 1f)
@@ -195,7 +195,7 @@ private fun HeroFlightPoster(
     alpha: Float,
     onImageReady: () -> Unit
 ) {
-    if (origin.imageUrl.isBlank()) return
+    if (origin.imageUrl.isBlank() && origin.heroPainter == null) return
     val context = LocalContext.current
     val request = remember(origin.imageUrl, origin.imageCacheKey, origin.placeholderCacheKey) {
         ImageRequest.Builder(context)
@@ -249,7 +249,7 @@ private fun HeroFlightPoster(
         val clipBottom = kotlin.math.floor(frame.bottom)
         if (clipRight <= clipLeft || clipBottom <= clipTop) return@Canvas
         val featherHeight = (clipBottom - clipTop).coerceAtLeast(1f)
-        val drawBottom = kotlin.math.floor(clipTop + featherHeight * 0.955f).coerceAtLeast(clipTop + 1f)
+        val drawBottom = kotlin.math.floor(clipTop + featherHeight * 0.999f).coerceAtLeast(clipTop + 1f)
         val fill = maxOf(frame.width / intrinsic.width, frame.height / intrinsic.height)
         val zoom = com.prism.player.core.player.HeroTransitionMath.posterZoomScale(progress)
         val drawn = Size(intrinsic.width * fill * zoom, intrinsic.height * fill * zoom)
@@ -277,7 +277,7 @@ private fun HeroFlightPoster(
             size = Size(this.size.width + 4f, this.size.height + 4f),
             blendMode = BlendMode.DstIn
         )
-        val clearY = kotlin.math.floor(clipTop + featherHeight * 0.945f)
+        val clearY = kotlin.math.floor(clipTop + featherHeight * 0.999f)
         if (clearY < this.size.height + 2f) {
             drawRect(
                 color = Color.Transparent,
@@ -364,6 +364,7 @@ fun ContainerTransformStackItem(
                     fromSearch -> spring(dampingRatio = 0.92f, stiffness = 310f)
                     isHeroOrigin -> tween(durationMillis = heroEnterDurationMs(), easing = androidx.compose.animation.core.LinearEasing)
                     isInPlaceOrigin -> tween(durationMillis = inPlaceEnterDurationMs(), easing = HeroSceneEasing)
+                    origin != null -> tween(latestEnterMs.coerceIn(320, 500), easing = CardEnterEasing)
                     else -> tween(durationMillis = transitionDurationMs(), easing = StandardEmphasizedEasing)
                 }
             )
@@ -389,6 +390,10 @@ fun ContainerTransformStackItem(
                             tween(durationMillis = ms, easing = androidx.compose.animation.core.LinearEasing)
                         }
                         isInPlaceOrigin -> tween(durationMillis = inPlaceCloseDurationMs(), easing = HeroSceneEasing)
+                        origin != null -> {
+                            val remaining = expandProgress.value * (1f - 0.78f * backProgress.value)
+                            tween((latestEnterMs.coerceIn(340, 460) * sqrt(remaining.coerceIn(0f, 1f))).roundToInt().coerceAtLeast(90), easing = CardExitEasing)
+                        }
                         else -> tween(durationMillis = (transitionDurationMs() * 0.70f).roundToInt().coerceIn(280, 380), easing = StandardExitEasing)
                     }
                     expandProgress.animateTo(targetValue = 0f, animationSpec = closeSpec)
@@ -454,16 +459,13 @@ fun ContainerTransformStackItem(
             val hp = expandProgress.value.coerceIn(0f, 1f)
             val target = heroTargetRect
             val imageReadyForDraw = hero.heroPainter != null || heroImageReady
-            val flightP = (if (isClosing) HeroCloseEasing else HeroEnterEasing).transform(
+            val flightP = HeroEnterEasing.transform(
                 com.prism.player.core.player.HeroTransitionMath.flightFraction(hp)
             )
-            // 飞行阶段保持飞行层 100% 不透明，到达 target 1:1 贴合后再平滑交叉淡出露出像素一致的详情头图；
-            // 返回时先在 target 原位淡入飞行层，再平滑飞回首页，彻底消除「放大又突然缩小」跳跃感。
-            val overlayAlpha = com.prism.player.core.player.HeroTransitionMath.overlayAlpha(
-                hp = hp,
-                hasTarget = target != null,
-                isClosing = isClosing
-            )
+            // Swap at identical geometry. Crossfading two masked posters darkens the feather.
+            val overlayAlpha = if (hero.heroPainter != null && hero.captions != null && target != null) {
+                if (hp < com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP) 1f else 0f
+            } else com.prism.player.core.player.HeroTransitionMath.overlayAlpha(hp, target != null, isClosing)
             val detailContentAlpha = if (hp >= 0.999f) 1f
                 else if (isClosing) com.prism.player.core.player.HeroTransitionMath.detailCloseAlpha(hp)
                 else com.prism.player.core.player.HeroTransitionMath.detailHeroAlpha(hp)
@@ -479,18 +481,17 @@ fun ContainerTransformStackItem(
                         else com.prism.player.core.player.HeroTransitionMath.homeCover(hp)
                     Box(Modifier.fillMaxSize().background(curtain.copy(alpha = coverAlpha)))
                 }
-                val exitP = HeroCloseEasing.transform(hp)
+                val exitP = smoothStep(hp)
                 val contentModifier = if (isFallbackScrollExit) {
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationY = -with(density) { 18.dp.toPx() } * (1f - exitP)
-                            alpha = smoothStep((exitP / 0.88f).coerceIn(0f, 1f))
+                            translationY = -with(density) { 10.dp.toPx() } * (1f - exitP)
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
                         .drawWithContent {
                             drawContent()
-                            val feather = 140.dp.toPx()
+                            val feather = 78.dp.toPx()
                             val edge = lerp(0f, size.height + feather, exitP)
                             drawRect(
                                 brush = Brush.verticalGradient(
@@ -518,6 +519,18 @@ fun ContainerTransformStackItem(
                         .graphicsLayer {
                             alpha = detailContentAlpha
                         }
+                        .drawWithContent {
+                            drawContent()
+                            if (hp > 0f && hp < 0.70f && detailContentAlpha in 0.001f..0.9999f) {
+                                // The detail layer is already isolated by its alpha. Clear from the bottom on return.
+                                val band = 80.dp.toPx()
+                                val edge = lerp(size.height * 0.42f, size.height + band, detailContentAlpha)
+                                drawRect(
+                                    brush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), edge - band, edge),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                        }
                 }
                 Box(modifier = contentModifier) {
                     val captionTransition = remember(hero.captions, expandProgress) {
@@ -527,7 +540,7 @@ fun ContainerTransformStackItem(
                         content(performClose, isSettled) { heroTargetRect = it }
                     }
                 }
-                if (!isFallbackScrollExit && (hero.heroPainter != null || hero.imageUrl.isNotBlank())) {
+                if (!isFallbackScrollExit && (if (hero.heroPainter != null) overlayAlpha > 0f else hero.imageUrl.isNotBlank())) {
                     // 复用点击时保存的 Painter 原地占位并飞入，返回时也由它接管，不重新取图、不闪空。
                     HeroFlightPoster(
                         origin = hero,
@@ -543,16 +556,14 @@ fun ContainerTransformStackItem(
         }
 
         val gesture = backProgress.value.coerceIn(0f, 1f)
-        val isHero = origin?.isFullBleedHero == true
-        val progress = expandProgress.value.coerceIn(0f, 1f) * (1f - 0.78f * gesture)
-        val p = if (isHero) 1f else progress
+        val p = expandProgress.value.coerceIn(0f, 1f) * (1f - 0.78f * gesture)
         val bp = if (origin == null) gesture else 0f
         val o = origin
 
-        val useInPlaceExpand = o != null && !isHero &&
+        val useInPlaceExpand = o != null &&
             (o.transitionStyle == DetailTransitionStyle.IN_PLACE_EXPAND || o.width > o.height * 1.08f)
 
-        val scrimAlpha = if (isHero) 0f else (0.28f * p * (1f - bp * 0.60f)).coerceIn(0f, 0.30f)
+        val scrimAlpha = if (o != null && !useInPlaceExpand) 0.08f * p else (0.28f * p * (1f - bp * 0.60f)).coerceIn(0f, 0.30f)
         if (scrimAlpha > 0.005f) {
             Box(
                 modifier = Modifier
@@ -571,10 +582,10 @@ fun ContainerTransformStackItem(
         val baseCardCorner = o?.cornerRadiusDp ?: 18f
         val transitionCorner = lerp(baseCardCorner, 36f, kotlin.math.sin(p * Math.PI).toFloat().coerceIn(0f, 1f))
         val visibleRadius = maxOf(
-            if (isHero) 0f else maxOf(baseCardCorner, transitionCorner) * settleMask,
+            maxOf(baseCardCorner, transitionCorner) * settleMask,
             42f * maxOf(bp, gesture * 0.94f)
         )
-        val elevationDp = if (!isHero && (p < 0.99f || bp > 0.01f)) 24.dp else 0.dp
+        val elevationDp = if (p < 0.99f || bp > 0.01f) 24.dp else 0.dp
 
         if (useInPlaceExpand && o != null) {
             // 日历/收藏/16:9 横卡等已有信息流容器：类 Hero 顺势原地展开，不弹出畸变小方框，不压扁内容。
@@ -635,88 +646,49 @@ fun ContainerTransformStackItem(
             return@BoxWithConstraints
         }
 
-        val heroPivot = if (isHero && o != null) ((o.top + o.height / 2f) / fullH).coerceIn(0f, 1f) else 0.5f
-        val startScaleX = when {
-            isHero -> 1f
-            o != null -> (o.width / fullW).coerceIn(0.001f, 1f)
-            else -> 0.90f
-        }
-        val startScaleY = when {
-            isHero -> 1f
-            o != null -> (o.height / fullH).coerceIn(0.001f, 1f)
-            else -> 0.90f
-        }
-        val startCenterX = if (o != null && !isHero) (o.left + o.width / 2f) - (fullW / 2f) else 0f
-        val startCenterY = if (o != null && !isHero) (o.top + o.height / 2f) - (fullH / 2f) else 0f
-
-        val expandScaleX = lerp(startScaleX, 1f, p)
-        val expandScaleY = lerp(startScaleY, 1f, p)
-        val expandTx = lerp(startCenterX, 0f, p)
-        val expandTy = lerp(startCenterY, 0f, p)
-
-        val finalScaleX = expandScaleX * backScale
-        val finalScaleY = expandScaleY * backScale
-        val finalTx = expandTx + backTx
-        val finalTy = expandTy + backTy
-
-        val radiusPx = with(density) { visibleRadius.dp.toPx() }
-        val outline = if (radiusPx == 0f) androidx.compose.ui.graphics.RectangleShape
+        // Clip the full-size detail to the moving card. A single scale keeps type and artwork undistorted.
+        val frameWidth = lerp(o?.width ?: fullW * .9f, fullW, p)
+        val frameHeight = lerp(o?.height ?: fullH * .9f, fullH, p)
+        val scale = maxOf(frameWidth / fullW, frameHeight / fullH).coerceAtLeast(.001f)
+        val radiusPx = with(density) { visibleRadius.dp.toPx() } / scale
+        val outline = if (p >= 1f && bp == 0f) androidx.compose.ui.graphics.RectangleShape
         else androidx.compose.foundation.shape.GenericShape { size, _ ->
-            addRoundRect(RoundRect(0f, 0f, size.width, size.height,
-                CornerRadius(radiusPx / finalScaleX, radiusPx / finalScaleY)))
+            val inset = (size.width - frameWidth / scale) * .5f
+            addRoundRect(RoundRect(inset, 0f, size.width - inset, frameHeight / scale, CornerRadius(radiusPx)))
         }
-
+        val centerX = o?.let { it.left + it.width * .5f } ?: fullW * .5f
+        val top = o?.top ?: fullH * .05f
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    transformOrigin = if (isHero) TransformOrigin(0.5f, heroPivot) else TransformOrigin.Center
-                    scaleX = finalScaleX
-                    scaleY = finalScaleY
-                    translationX = finalTx
-                    translationY = finalTy
-                    alpha = when {
-                        isHero -> p
-                        o == null -> p.coerceIn(0f, 1f)
-                        p < 0.14f -> smoothStep((p / 0.14f).coerceIn(0f, 1f))
-                        else -> 1f
-                    }
-                }
-                .then(if (isHero && progress < 1f && o != null) Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        // Fade in place and wipe to the carousel bottom without masking Home.
-                        val bottom = (o.top + o.height).coerceIn(0f, size.height)
-                        val feather = 56.dp.toPx()
-                        val edge = lerp(bottom, size.height + feather, progress)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = progress), Color.Transparent),
-                                startY = edge - feather,
-                                endY = edge
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    } else Modifier)
-                .shadow(elevation = elevationDp, shape = outline)
-                .clip(outline)
-                .background(bgColor)
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                transformOrigin = TransformOrigin(.5f, 0f)
+                scaleX = scale * backScale
+                scaleY = scaleX
+                translationX = (centerX - fullW * .5f) * (1f - p) + backTx
+                translationY = top * (1f - p) + backTy + frameHeight * (1f - backScale) * .5f
+                alpha = if (o == null) p else smoothStep(p / .055f)
+                shape = outline
+                clip = true
+                shadowElevation = 12.dp.toPx() * kotlin.math.sin(p * Math.PI).toFloat().coerceAtLeast(0f)
+            }.background(bgColor)
         ) {
             content(performClose, isSettled, {})
 
-            if (!isHero && o != null && o.imageUrl.isNotBlank() && p < 0.84f) {
-                val bridgeAlpha = (1f - smoothStep((p - 0.26f) / 0.54f)).coerceIn(0f, 1f)
-                if (bridgeAlpha > 0.01f) {
-                    AsyncImage(
-                        model = o.imageUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = bridgeAlpha }
-                    )
-                }
+            // Keep the exact tapped cover. Blend near the source, not across the entire screen.
+            if (o != null && (o.heroPainter != null || o.imageUrl.isNotBlank()) && p < .52f) {
+                val painter = o.heroPainter ?: coil.compose.rememberAsyncImagePainter(
+                    model = o.imageUrl, contentScale = ContentScale.Crop
+                )
+                androidx.compose.foundation.Image(
+                    painter = painter, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .layout { measurable, constraints ->
+                            val w = (frameWidth / scale).roundToInt().coerceIn(1, constraints.maxWidth)
+                            val h = (frameHeight / scale).roundToInt().coerceIn(1, constraints.maxHeight)
+                            val cover = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+                            layout(w, h) { cover.place(0, 0) }
+                        }
+                        .graphicsLayer { alpha = 1f - smoothStep((p - .10f) / .42f) }
+                )
             }
         }
     }

@@ -70,7 +70,7 @@ internal fun FlyingCaptions(captions: HeroCaptions, progress: Float, flight: Flo
         val dest = if (secondary) null else slot.destination?.takeUnless { it.isEmpty }
         val end = dest?.center ?: source.center
         val scale = if (secondary || !allowScale) 1f else {
-            dest?.let { (it.height / source.height.coerceAtLeast(1f)).coerceIn(0.96f, 1.13f) } ?: fallbackScale
+            dest?.let { (it.height / source.height.coerceAtLeast(1f)).coerceIn(0.90f, 1.20f) } ?: fallbackScale
         }
         val fade = if (secondary) HeroTransitionMath.secondaryFade(progress)
             else 1f - HeroTransitionMath.captionReveal(progress)
@@ -91,7 +91,7 @@ internal fun FlyingCaptions(captions: HeroCaptions, progress: Float, flight: Flo
             }) { drawLayer(slot.layer) }
         }
     }
-    Fly(captions.title, 1.08f, allowScale = true)
+    Fly(captions.title, 96f / 82f, allowScale = true)
     Fly(captions.ratings, 1f, allowScale = false)
     Fly(captions.metadata, 1f, true)
     Fly(captions.overview, 1f, true)

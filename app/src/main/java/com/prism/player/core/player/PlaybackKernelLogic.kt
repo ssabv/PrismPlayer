@@ -2723,8 +2723,8 @@ object HeroTransitionMath {
 
     // Mask home rows completely before detail hero/text appear. Reverse gestures use the same curve.
     fun homeCover(hp: Float): Float = smoothStep(hp / 0.22f)
-    fun detailCloseAlpha(hp: Float): Float = smoothStep((hp - 0.56f) / 0.38f)
-    fun homeCloseCover(hp: Float): Float = smoothStep(hp / 0.56f)
+    fun detailCloseAlpha(hp: Float): Float = smoothStep((hp - 0.32f) / 0.38f)
+    fun homeCloseCover(hp: Float): Float = smoothStep(hp / 0.32f)
     fun pagerTextAlpha(offset: Float): Float = smoothStep((.50f - kotlin.math.abs(offset)) / .38f)
 
     fun detailHeroAlpha(hp: Float): Float = smoothStep((hp - 0.22f) / 0.24f)
@@ -3010,5 +3010,38 @@ object DoubanPublicLogic {
         val match = ABSTRACT_RATE_REGEX.find(rawJson) ?: return null
         val score = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: return null
         return score.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
+    }
+}
+
+/** Sample decoder counters during uninterrupted playback, ignoring the first window after each reset. */
+internal class SustainedFrameDrops {
+    private var start = -1L
+    private var rendered = 0
+    private var dropped = 0
+    private var ready = false
+    private var streak = 0
+
+    fun reset() {
+        start = -1L
+        ready = false
+        streak = 0
+    }
+
+    fun sample(now: Long, renderedTotal: Int, droppedTotal: Int): Boolean {
+        val elapsed = now - start
+        if (start < 0 || elapsed !in 0L..3500L || renderedTotal < rendered || droppedTotal < dropped) {
+            reset()
+        } else if (elapsed < 2000L) {
+            return false
+        } else {
+            val lost = droppedTotal - dropped
+            val frames = renderedTotal - rendered + lost
+            streak = if (ready && lost >= 5 && lost * 10L >= frames) streak + 1 else 0
+            ready = true
+        }
+        start = now
+        rendered = renderedTotal
+        dropped = droppedTotal
+        return streak == 3
     }
 }
