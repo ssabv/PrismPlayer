@@ -1,6 +1,6 @@
 package com.prism.player.ui.screens
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.zIndex
 import androidx.compose.animation.animateContentSize
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -106,6 +105,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import com.prism.player.ui.components.captureCaption
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -153,26 +153,8 @@ import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.theme.PrismColors
 import com.prism.player.ui.theme.rememberPosterAmbient
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.animation.animateColorAsState
-
-private data class HeroSlide(
-    val title: String,
-    val subtitle: String,
-    val gradient: List<Color>
-)
-
-private val fallbackSlides = listOf(
-    HeroSlide(
-        title = "棱镜 · Prism",
-        subtitle = "双核 HDR / 杜比视界影音底座 · 海报弥散与液态玻璃",
-        gradient = listOf(Color(0xFF172554), Color(0xFF312E81), PrismColors.Background)
-    ),
-    HeroSlide(
-        title = "真蓝光原盘直读",
-        subtitle = "流式 HTTP-Range UDF 2.50 · 立体声安全混音零爆音",
-        gradient = listOf(Color(0xFF3B0764), Color(0xFF1E1B4B), PrismColors.Background)
-    )
-)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -185,7 +167,7 @@ fun MediaLibraryScreen(
     libraryShelves: List<MediaLibraryShelf>,
     serverHeroItems: List<MediaItem>,
     serverResumeItems: List<MediaItem>,
-    isServerLoading: Boolean = false,
+    isHomePullRefreshing: Boolean = false,
     /** 首页轮播 Hero 转场时由专用飞行层接管海报绘制；此处跳过首页原海报，避免同一张图叠两层造成跳闪。 */
     heroPosterVisible: Boolean = true,
     heroLastRefreshElapsedMs: Long = 0L,
@@ -202,7 +184,8 @@ fun MediaLibraryScreen(
     onToggleItemPlayed: (MediaItem) -> Unit = {},
     onResumeLocalItem: (RecentPlaybackItem) -> Unit,
     onOpenContinueWatching: () -> Unit = {},
-    onOpenVerificationLab: () -> Unit,
+    onAddFirstServer: () -> Unit,
+    onOpenLocalVideo: (com.prism.player.core.player.MediaSource) -> Unit,
     onAmbientPaletteChanged: (AmbientPalette) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -210,6 +193,13 @@ fun MediaLibraryScreen(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val isDark = LocalIsDarkTheme.current
+    if (servers.isEmpty()) {
+        LaunchedEffect(isDark) {
+            onAmbientPaletteChanged(if (isDark) AmbientPalette.DefaultDark else AmbientPalette.DefaultLight)
+        }
+        WelcomeLibrary(recentItems.filter { it.source.serverId == null }, onResumeLocalItem, onAddFirstServer, onOpenLocalVideo)
+        return
+    }
     val bg = MaterialTheme.colorScheme.background
     val textPrimary = MaterialTheme.colorScheme.onBackground
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -242,14 +232,15 @@ fun MediaLibraryScreen(
     val screenWidthDp = configuration.screenWidthDp
     val screenHeightDp = configuration.screenHeightDp
     val isWideHero = settings.heroStyle == com.prism.player.core.settings.HeroStyle.BACKDROP_WIDE
-    val heroHeight = if (isWideHero) {
+    val rawHeroHeight = if (isWideHero) {
         (screenHeightDp * 0.49f).dp.coerceIn(370.dp, 440.dp)
     } else {
         (screenHeightDp * 0.62f).dp.coerceIn(470.dp, 560.dp)
     }
+    val heroHeight = with(density) { rawHeroHeight.toPx().roundToInt().toDp() }
     val heroHeightPx = with(density) { heroHeight.toPx().coerceAtLeast(1f) }
 
-    val pageCount = if (serverHeroItems.isNotEmpty()) serverHeroItems.size else if (servers.isEmpty()) fallbackSlides.size else 1
+    val pageCount = serverHeroItems.size.coerceAtLeast(1)
     val isCircular = pageCount > 1
     val virtualPageCount = if (isCircular) pageCount * 1000 else pageCount
     val initialVirtualPage = remember(pageCount) {
@@ -284,6 +275,7 @@ fun MediaLibraryScreen(
     // 批量预取首页轮播海报多源评分，优先当前展示页，消除切页/首屏慢闪烁
     LaunchedEffect(
         heroIdsKey,
+        pagerState.settledPage,
         activeServer?.id,
         effectiveShowHero,
         settings.showRatingsBar,
@@ -294,7 +286,7 @@ fun MediaLibraryScreen(
         if (!effectiveShowHero || !settings.showRatingsBar || serverHeroItems.isEmpty()) return@LaunchedEffect
         if (!settings.showDoubanRating && settings.tmdbApiKey.isBlank() && settings.mdbListApiKey.isBlank()) return@LaunchedEffect
         val start = displayedHeroIdx.coerceIn(0, serverHeroItems.lastIndex)
-        val ordered = (serverHeroItems.drop(start) + serverHeroItems.take(start)).map { cand ->
+        val ordered = (serverHeroItems.drop(start) + serverHeroItems.take(start)).take(3).map { cand ->
             if (cand.serverId.isBlank() && activeServer != null) cand.copy(serverId = activeServer.id) else cand
         }
         com.prism.player.core.metadata.RatingProvider.prefetchBatchRatings(
@@ -307,20 +299,78 @@ fun MediaLibraryScreen(
         )
     }
 
-    // 预取整批首页轮播 Logo 到 Coil 内存缓存，切页时即刻清晰呈现、零闪烁
-    LaunchedEffect(heroIdsKey, effectiveShowHero) {
-        if (!effectiveShowHero || serverHeroItems.isEmpty()) return@LaunchedEffect
-        val start = displayedHeroIdx.coerceIn(0, serverHeroItems.lastIndex)
-        val ordered = serverHeroItems.drop(start) + serverHeroItems.take(start)
-        ordered.forEach { cand ->
-            val logo = cand.logoUrl
-            if (!logo.isNullOrBlank()) {
+    // Prioritize the visible poster, then warm the full carousel batch (nearest neighbors first) and detail backdrop.
+    var readyImage by remember { mutableStateOf<String?>(null) }
+    val visibleKey = activeHeroItem?.let { "${it.serverId}:${it.id}:${it.primaryTag}:${it.backdropTag}:$isWideHero" }
+    val currentReady = visibleKey != null && visibleKey == readyImage
+    val prefetchedHeroKeys = remember(heroIdsKey, isWideHero) { mutableSetOf<String>() }
+    LaunchedEffect(heroIdsKey, isWideHero, currentReady, heroPosterVisible, effectiveShowHero) {
+        if (!currentReady || !heroPosterVisible || !effectiveShowHero || serverHeroItems.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(180L)
+        if (!isWideHero && activeHeroItem != null) {
+            val detailBackdropUrl = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
+                activeHeroItem.heroBackdropUrl.ifBlank { activeHeroItem.backdropUrl },
+                com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH, 92
+            )
+            val bdKey = "bd:${activeHeroItem.id}:${activeHeroItem.backdropTag}"
+            if (detailBackdropUrl.isNotBlank() && prefetchedHeroKeys.add(bdKey)) {
                 ImageCacheHelper.prefetch(
                     context,
                     ImageCacheHelper.buildCachedImageRequest(
-                        context, logo, cand.id, "logo", cand.logoTag, "w720"
+                        context, detailBackdropUrl, activeHeroItem.id, "backdrop", activeHeroItem.backdropTag, "w1600"
                     )
                 )
+            }
+        }
+        val order = com.prism.player.core.player.HeroPrefetchLogic.orderedPrefetchIndices(
+            currentIndex = displayedHeroIdx,
+            totalCount = serverHeroItems.size,
+            maxPrefetch = 12
+        )
+        order.forEachIndexed { step, idx ->
+            val target = serverHeroItems.getOrNull(idx) ?: return@forEachIndexed
+            val targetPrimary = com.prism.player.core.player.PosterQualityLogic.resolveHeroPrimaryUrl(
+                target.heroPrimaryUrl, target.primaryUrl
+            )
+            val targetBackdrop = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
+                target.heroBackdropUrl.ifBlank { target.backdropUrl },
+                com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
+                92
+            )
+            val targetImg = if (isWideHero) targetBackdrop.ifBlank { targetPrimary } else targetPrimary.ifBlank { targetBackdrop }
+            val targetType = if (isWideHero) {
+                if (targetBackdrop.isNotBlank()) "backdrop" else "primary"
+            } else {
+                if (targetPrimary.isNotBlank()) "primary" else "backdrop"
+            }
+            val targetTag = if (targetType == "backdrop") target.backdropTag else target.primaryTag
+            val targetTier = if (targetType == "backdrop") "w1600" else "w1200"
+            val heroPrefetchKey = "hero:${target.id}:$targetType:$targetTag:$targetTier"
+            if (targetImg.isNotBlank() && prefetchedHeroKeys.add(heroPrefetchKey)) {
+                ImageCacheHelper.prefetch(
+                    context,
+                    ImageCacheHelper.buildCachedImageRequest(
+                        context = context,
+                        url = targetImg,
+                        itemId = target.id,
+                        imageType = targetType,
+                        imageTag = targetTag,
+                        sizeTier = targetTier,
+                        placeholderKey = ImageCacheHelper.cacheKey(target.id, "primary", target.primaryTag, "w600")
+                    )
+                )
+            }
+            val logoPrefetchKey = "logo:${target.id}:${target.logoTag}"
+            if (!target.logoUrl.isNullOrBlank() && prefetchedHeroKeys.add(logoPrefetchKey)) {
+                ImageCacheHelper.prefetch(
+                    context,
+                    ImageCacheHelper.buildCachedImageRequest(
+                        context, target.logoUrl, target.id, "logo", target.logoTag, "w720"
+                    )
+                )
+            }
+            if ((step + 1) % 2 == 0) {
+                kotlinx.coroutines.delay(60L)
             }
         }
     }
@@ -398,7 +448,7 @@ fun MediaLibraryScreen(
                         nowElapsedMs = android.os.SystemClock.elapsedRealtime(),
                         isHeroVisible = latestHeroPosterVisible,
                         isUserInteracting = latestHeroDragged || pagerState.isScrollInProgress,
-                        hasActiveServer = activeServer != null
+                        hasActiveServer = true
                     )
                 ) {
                     latestAutoRefreshHeroBatch()
@@ -434,7 +484,7 @@ fun MediaLibraryScreen(
             AmbientDiffusionBackground(palette = ambientPalette, isDark = isDark)
 
             Box(Modifier.fillMaxSize().pullToRefresh(
-                isRefreshing = isServerLoading, state = pull, threshold = 54.dp, onRefresh = onRefreshServer
+                isRefreshing = isHomePullRefreshing, state = pull, threshold = 54.dp, onRefresh = onRefreshServer
             )) {
                 LazyColumn(
                     state = listState,
@@ -446,6 +496,7 @@ fun MediaLibraryScreen(
                 item {
                     var heroRect by remember { mutableStateOf<Rect?>(null) }
                     val curHeroItem = serverHeroItems.getOrNull(displayedHeroIdx)
+                    val captions = com.prism.player.ui.components.rememberHeroCaptions(curHeroItem?.id)
                     val heroOverviews = remember(activeServer?.id) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
                     LaunchedEffect(curHeroItem?.id, curHeroItem?.overview, activeServer?.id) {
                         val server = activeServer ?: return@LaunchedEffect
@@ -478,8 +529,29 @@ fun MediaLibraryScreen(
                     ) {
                             HorizontalPager(
                                 state = pagerState,
-                                beyondViewportPageCount = 1,
+                                beyondViewportPageCount = if (currentReady && heroPosterVisible) 1 else 0,
                                 modifier = Modifier.fillMaxSize()
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        if (heroPosterVisible) drawContent()
+                                        drawRect(
+                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.homeBottomMaskBrush(
+                                                isWideHero = isWideHero,
+                                                startY = 0f,
+                                                endY = size.height
+                                            ),
+                                            topLeft = Offset(-2f, -2f),
+                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
+                                            blendMode = BlendMode.DstIn
+                                        )
+                                        val clearY = kotlin.math.floor(size.height * 0.95f)
+                                        drawRect(
+                                            color = Color.Transparent,
+                                            topLeft = Offset(-2f, clearY),
+                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
+                                            blendMode = BlendMode.Clear
+                                        )
+                                    }
                             ) { page ->
                                 val realPage = actualPageIndex(page)
                                 if (serverHeroItems.isNotEmpty()) {
@@ -491,24 +563,6 @@ fun MediaLibraryScreen(
                                         item.heroBackdropUrl.ifBlank { item.backdropUrl },
                                         com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
                                         92
-                                    )
-                                    val primaryRequest = remember(heroPrimaryImg, item.id, item.primaryTag) {
-                                        ImageCacheHelper.buildCachedImageRequest(
-                                            context = context,
-                                            url = heroPrimaryImg,
-                                            itemId = item.id,
-                                            imageType = "primary",
-                                            imageTag = item.primaryTag,
-                                            sizeTier = "w1200",
-                                            placeholderKey = ImageCacheHelper.cacheKey(
-                                                item.id, "primary", item.primaryTag, "w600"
-                                            )
-                                        )
-                                    }
-                                    val primaryPainter = coil.compose.rememberAsyncImagePainter(
-                                        model = primaryRequest,
-                                        contentScale = ContentScale.Crop,
-                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High
                                     )
                                     val backdropImg = heroBackdropImg.ifBlank { heroPrimaryImg }
                                     val heroImg = if (isWideHero) {
@@ -541,18 +595,29 @@ fun MediaLibraryScreen(
                                         contentScale = ContentScale.Crop,
                                         filterQuality = androidx.compose.ui.graphics.FilterQuality.High
                                     )
-                                    val visibleHeroPainter = when {
-                                        heroImg.isNotBlank() &&
-                                            heroPainter.state is coil.compose.AsyncImagePainter.State.Success -> heroPainter
-                                        item.primaryUrl.isNotBlank() &&
-                                            primaryPainter.state is coil.compose.AsyncImagePainter.State.Success -> primaryPainter
-                                        heroImg.isNotBlank() -> heroPainter
-                                        else -> primaryPainter
+                                    val loaded = heroPainter.state is coil.compose.AsyncImagePainter.State.Success
+                                    val failed = heroPainter.state is coil.compose.AsyncImagePainter.State.Error
+                                    LaunchedEffect(page == pagerState.currentPage, loaded, failed, visibleKey) {
+                                        if (page == pagerState.currentPage && (loaded || failed)) readyImage = visibleKey
                                     }
+                                    // 宽屏优先加载时未就绪用 primaryUrl 铺底；竖屏 w1200 失败时回退 w600 兜底不断图。
+                                    val primaryPainter = if (item.primaryUrl.isNotBlank() &&
+                                        ((heroImgType == "backdrop" && !loaded && (page == pagerState.currentPage || failed)) ||
+                                            (heroImgType == "primary" && failed))) {
+                                        val preview = remember(item.primaryUrl, item.id, item.primaryTag) {
+                                            ImageCacheHelper.buildCachedImageRequest(
+                                                context, item.primaryUrl, item.id, "primary", item.primaryTag, "w600"
+                                            )
+                                        }
+                                        coil.compose.rememberAsyncImagePainter(model = preview, contentScale = ContentScale.Crop)
+                                    } else null
+                                    val visibleHeroPainter = if (!loaded && primaryPainter?.state is coil.compose.AsyncImagePainter.State.Success)
+                                        primaryPainter else heroPainter
                                     val heroAlignment = if (isWideHero) Alignment.Center else Alignment.TopCenter
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .zIndex(page.toFloat())
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
@@ -572,7 +637,8 @@ fun MediaLibraryScreen(
                                                         placeholderCacheKey = ImageCacheHelper.cacheKey(
                                                             item.id, "primary", item.primaryTag, "w600"
                                                         ),
-                                                        heroPainter = visibleHeroPainter
+                                                        heroPainter = visibleHeroPainter,
+                                                        captions = captions
                                                     )
                                                 }
                                                 pinnedHero = item.id
@@ -585,16 +651,15 @@ fun MediaLibraryScreen(
                                                 .graphicsLayer {
                                                     // 只移动绘制层，点击区域始终属于当前分页。
                                                     val delta = pagerState.getOffsetDistanceInPages(page).coerceIn(-1f, 1f)
-                                                    translationX = -delta * size.width * 0.92f
-                                                    alpha = 1f - kotlin.math.abs(delta)
-                                                    compositingStrategy = CompositingStrategy.Offscreen
-                                                }
-                                                .drawWithContent {
-                                                    if (heroPosterVisible) drawContent()
-                                                    drawRect(
-                                                        brush = com.prism.player.ui.theme.HeroFeatherSpec.homeBottomMaskBrush(isWideHero),
-                                                        blendMode = BlendMode.DstIn
-                                                    )
+                                                    translationX = -delta * size.width
+                                                    alpha = when {
+                                                        delta <= -1f -> 0f
+                                                        delta <= 0f -> 1f
+                                                        else -> {
+                                                            val t = 1f - delta
+                                                            t * t * (3f - 2f * t)
+                                                        }
+                                                    }
                                                 }
                                         ) {
                                             Box(
@@ -611,7 +676,7 @@ fun MediaLibraryScreen(
                                                     }
                                             ) {
                                                 val heroLoaded = heroImg.isNotBlank() && heroPainter.state is coil.compose.AsyncImagePainter.State.Success
-                                                if (!heroLoaded && item.primaryUrl.isNotBlank() && heroImgType == "backdrop") {
+                                                if (!heroLoaded && primaryPainter != null) {
                                                     Image(
                                                         painter = primaryPainter,
                                                         contentDescription = item.name,
@@ -620,7 +685,7 @@ fun MediaLibraryScreen(
                                                         modifier = Modifier.fillMaxSize()
                                                     )
                                                 }
-                                                if (heroImg.isNotBlank()) {
+                                                if (heroImg.isNotBlank() && !failed) {
                                                     Image(
                                                         painter = heroPainter,
                                                         contentDescription = item.name,
@@ -632,26 +697,10 @@ fun MediaLibraryScreen(
                                             }
                                         }
                                     }
-                                } else if (servers.isEmpty()) {
-                                    val slide = fallbackSlides[realPage.coerceIn(0, fallbackSlides.lastIndex)]
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Brush.verticalGradient(slide.gradient))
-                                    )
                                 } else {
                                     Box(modifier = Modifier.fillMaxSize().background(ambientCanvas))
                                 }
                             }
-
-                            // 底部轻柔氛围羽化 scrim（与详情页共用 HeroFeatherSpec 参数）
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(com.prism.player.ui.theme.HeroFeatherSpec.homeBottomScrimFraction(isWideHero))
-                                    .align(Alignment.BottomCenter)
-                                    .background(com.prism.player.ui.theme.HeroFeatherSpec.homeBottomScrimBrush(isDark, ambientCanvas))
-                            )
 
                             // Subtle compact top status-bar scrim shared with Detail Hero
                             Box(
@@ -662,54 +711,25 @@ fun MediaLibraryScreen(
                                     .background(com.prism.player.ui.theme.HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
                             )
 
-                            if (servers.isEmpty()) {
-                                val slide = fallbackSlides[displayedHeroIdx.coerceIn(0, fallbackSlides.lastIndex)]
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp, vertical = 22.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(slide.title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(slide.subtitle, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, textAlign = TextAlign.Center)
-                                    Spacer(modifier = Modifier.height(14.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                            .clickable(onClick = onOpenVerificationLab)
-                                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Rounded.Add, null, tint = Color(0xFF06080E), modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text("添加媒体服务器", color = Color(0xFF06080E), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    SlimPagerDots(count = pageCount, current = displayedHeroIdx, isDark = true)
-                                }
-                            } else if (curHeroItem != null) {
-                                androidx.compose.animation.AnimatedContent(
-                                    targetState = curHeroItem,
-                                    contentKey = { it.id },
-                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                                    transitionSpec = {
-                                        androidx.compose.animation.fadeIn(tween(220)) togetherWith
-                                            androidx.compose.animation.fadeOut(tween(160))
-                                    },
-                                    label = "heroOverlayInfo"
-                                ) { item ->
+                            if (curHeroItem != null) {
+                                androidx.compose.runtime.key(curHeroItem.serverId, curHeroItem.id) {
+                                    val item = curHeroItem
                                     Column(
                                         modifier = Modifier
+                                            .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = com.prism.player.core.player.HeroTransitionMath.pagerTextAlpha(
+                                                    pagerState.currentPageOffsetFraction
+                                                )
+                                            }
                                             .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 14.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .captureCaption(captions.title, heroPosterVisible)
                                                 .height(62.dp),
                                             contentAlignment = Alignment.BottomCenter
                                         ) {
@@ -774,6 +794,7 @@ fun MediaLibraryScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .captureCaption(captions.metadata, heroPosterVisible)
                                                 .heightIn(min = 18.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -836,7 +857,8 @@ fun MediaLibraryScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(20.dp),
+                                                    .height(22.dp)
+                                                    .captureCaption(captions.ratings, heroPosterVisible),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 MinimalRatingsLine(
@@ -844,7 +866,7 @@ fun MediaLibraryScreen(
                                                     extraRatings = activeHeroBundle?.extra.orEmpty(),
                                                     allowMdbFallback = false,
                                                     maxItems = 6,
-                                                    singleLineCompact = true
+                                                    singleLineCompact = false
                                                 ) { url ->
                                                     runCatching { handler.openUri(url) }
                                                 }
@@ -861,7 +883,8 @@ fun MediaLibraryScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(34.dp),
+                                                .captureCaption(captions.overview, heroPosterVisible)
+                                                .height(with(density) { 34.sp.toDp() }.coerceAtLeast(34.dp)),
                                             contentAlignment = Alignment.TopCenter
                                         ) {
                                             if (shownOverview.isNotBlank()) {
@@ -878,7 +901,9 @@ fun MediaLibraryScreen(
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(10.dp))
-                                        SlimPagerDots(count = pageCount, current = displayedHeroIdx, isDark = isDark)
+                                        Box(Modifier.graphicsLayer { alpha = if (heroPosterVisible) 1f else 0f }) {
+                                            SlimPagerDots(count = pageCount, current = displayedHeroIdx, isDark = isDark)
+                                        }
                                     }
                                 }
                             }
@@ -1103,7 +1128,7 @@ fun MediaLibraryScreen(
                         }
                     } else {
                         Text(
-                            text = if (servers.isEmpty()) "连接 Emby / Jellyfin 后自动同步观看进度" else "暂无继续观看记录",
+                            text = "暂无继续观看记录",
                             color = textSecondary,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
@@ -1336,7 +1361,7 @@ fun MediaLibraryScreen(
             }
         }
 
-        if (pull.distanceFraction > 0f || isServerLoading) {
+        if (pull.distanceFraction > 0f || isHomePullRefreshing) {
             LiquidGlassSurface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 5.dp)
                     .size(42.dp).graphicsLayer {
@@ -1350,7 +1375,7 @@ fun MediaLibraryScreen(
                 backdrop = homeContentBackdrop, shape = CircleShape, tier = GlassMaterialTier.CLEAR_LIQUID
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (isServerLoading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onBackground, strokeWidth = 2.dp)
+                    if (isHomePullRefreshing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onBackground, strokeWidth = 2.dp)
                     else Icon(Icons.Rounded.Refresh, "下拉刷新", Modifier.size(22.dp).graphicsLayer {
                         rotationZ = 270f * pull.distanceFraction
                     }, tint = MaterialTheme.colorScheme.onBackground)
@@ -1401,8 +1426,7 @@ fun MediaLibraryScreen(
             val capsuleTint = (if (isDark) Color.Black else Color.White).copy(alpha = if (isPureGlass) .26f else .34f)
             LiquidGlassCapsuleButton(
                 onClick = {
-                    if (servers.isEmpty()) onOpenVerificationLab()
-                    else showServerMenu = !showServerMenu
+                    showServerMenu = !showServerMenu
                 },
                 backdrop = homeContentBackdrop,
                 shape = CircleShape,

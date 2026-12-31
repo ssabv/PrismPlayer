@@ -705,7 +705,7 @@ class DualEngineController {
     }
 
     /** 退出播放页时彻底停止当前播放引擎与 ISO 代理，防止后台残留抢占带宽与解码器。 */
-    fun stopPlayback(clearSessionEnhancements: Boolean = true) {
+    fun stopPlayback(clearSessionEnhancements: Boolean = true, clearDiskCache: Boolean = true) {
         openSessionSeq.incrementAndGet()
         openJob?.cancel()
         openJob = null
@@ -715,7 +715,7 @@ class DualEngineController {
         media3Engine.stop()
         mpvEngine.stop()
         val ctxForClear = appContext
-        if (ctxForClear != null) {
+        if (clearDiskCache && ctxForClear != null && PlaybackDiskCache.rootCacheDir(ctxForClear).exists()) {
             val clearGen = PlaybackDiskCache.markSessionActive()
             CoroutineScope(Dispatchers.IO).launch {
                 PlaybackDiskCache.clearAllIfUnchanged(ctxForClear, clearGen)
@@ -793,6 +793,10 @@ class DualEngineController {
             HwdecMode.MEDIACODEC_COPY
         } else {
             settings.mpvHwdecMode
+        }
+        val ctx = appContext
+        if (settings.diskCacheEnabled && ctx != null) {
+            PlaybackDiskCache.warmExoCacheAsync(ctx, settings.diskCacheMaxMb)
         }
         updateRenderConfig(
             PlaybackRenderConfig(

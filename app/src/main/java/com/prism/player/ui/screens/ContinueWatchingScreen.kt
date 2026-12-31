@@ -1877,7 +1877,7 @@ fun ContinueWatchingScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatsKpiCard(
                         title = "累计观影时长",
-                        value = if (summary.totalMinutes >= 60) "${summary.totalMinutes / 60}h ${summary.totalMinutes % 60}m" else WatchStatsAnalytics.formatCompactDuration(summary.totalMinutes * 60L),
+                        value = if (summary.totalMinutes >= 60) "${summary.totalMinutes / 60} 小时 ${summary.totalMinutes % 60} 分钟" else WatchStatsAnalytics.formatCompactDuration(summary.totalMinutes * 60L),
                         subtitle = "今日 ${WatchStatsAnalytics.formatCompactDuration(todayDurationSec)}",
                         icon = Icons.Rounded.Schedule,
                         accentStart = Color(0xFF8B5CF6),
@@ -1934,7 +1934,7 @@ fun ContinueWatchingScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("每日观影趋势", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            activeBar?.let { "${it.shortLabel} · ${it.minutes}m (${it.itemCount}部)" } ?: "暂无数据",
+                            activeBar?.let { "${it.shortLabel} · ${it.minutes} 分钟 · ${it.itemCount} 部" } ?: "暂无数据",
                             color = textSecondary,
                             fontSize = 11.sp
                         )
@@ -2005,12 +2005,12 @@ fun ContinueWatchingScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("观影偏好与时段分布", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("观影偏好与时段分布（分钟）", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     // Movie vs Episode segmented bar
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("电影 ${summary.movieMinutes}m (${(summary.movieRatio * 100).toInt()}%)", color = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                            Text("剧集 ${summary.episodeMinutes}m (${(summary.episodeRatio * 100).toInt()}%)", color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Text("电影 ${summary.movieMinutes} 分钟 (${(summary.movieRatio * 100).toInt()}%)", color = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Text("剧集 ${summary.episodeMinutes} 分钟 (${(summary.episodeRatio * 100).toInt()}%)", color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                         }
                         Box(
                             modifier = Modifier
@@ -2051,7 +2051,7 @@ fun ContinueWatchingScreen(
                                 verticalArrangement = Arrangement.Bottom
                             ) {
                                 Text(
-                                    WatchStatsAnalytics.formatCompactShort(slot.seconds),
+                                    WatchStatsAnalytics.formatCompactShort(slot.seconds).removeSuffix("m"),
                                     color = textSecondary,
                                     fontSize = 9.5.sp,
                                     maxLines = 1,
@@ -2776,7 +2776,7 @@ private fun CompactContinueWatchingRow(
             add("${item.year}")
         }
         item.rating?.takeIf { it > 0.0 }?.let { add(String.format(Locale.US, "★ %.1f", it)) }
-        if (item.runtimeMinutes > 0) add("${item.runtimeMinutes}m")
+        if (item.runtimeMinutes > 0) add("${item.runtimeMinutes} 分钟")
     }.joinToString(" · ")
     val bodyLine = item.overview.trim().takeIf { it.isNotBlank() } ?: buildList {
         if (item.seasonNumber != null && item.episodeNumber != null && item.name.isNotBlank() && item.name != title) {
@@ -2790,7 +2790,7 @@ private fun CompactContinueWatchingRow(
     }.joinToString(" · ")
     val cornerLabel = if (item.runtimeMinutes > 0 && pct < 99f) {
         val remain = ((item.runtimeMinutes * (100f - pct) / 100f).toInt()).coerceAtLeast(1)
-        "剩 ${remain}m"
+        "剩 ${remain} 分钟"
     } else if (item.resumeMs > 0L) {
         formatDuration(item.resumeMs)
     } else if (pct > 0f) {

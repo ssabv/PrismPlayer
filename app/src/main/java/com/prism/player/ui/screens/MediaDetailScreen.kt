@@ -120,6 +120,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
@@ -177,6 +178,7 @@ import com.prism.player.ui.components.prismGlassRimBrush
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
 import com.prism.player.ui.theme.LocalIsDarkTheme
+import com.prism.player.ui.components.captionTarget
 import com.prism.player.ui.theme.LocalVisualStyle
 import com.prism.player.ui.theme.VisualStyle
 import com.prism.player.ui.theme.rememberPosterAmbient
@@ -212,6 +214,7 @@ fun MediaDetailScreen(
     activeEngineType: EngineType,
     isTransitionSettled: Boolean = true,
     initialHeroPainter: androidx.compose.ui.graphics.painter.Painter? = null,
+    initialHeroTopAligned: Boolean = false,
     onHeroBoundsChanged: (Rect?) -> Unit = {},
     onBack: () -> Unit,
     onRefresh: () -> Unit,
@@ -238,6 +241,7 @@ fun MediaDetailScreen(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val captionMotion = com.prism.player.ui.components.LocalCaptionTransition.current
     val scope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
     val isPureGlass = LocalVisualStyle.current == VisualStyle.PURE_GLASS
@@ -248,7 +252,8 @@ fun MediaDetailScreen(
     val isSeries = item.type.equals("Series", ignoreCase = true)
 
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val coverHeight = (screenHeightDp * 0.50f).dp.coerceIn(375.dp, 465.dp)
+    val rawCoverHeight = (screenHeightDp * 0.50f).dp.coerceIn(375.dp, 465.dp)
+    val coverHeight = with(density) { rawCoverHeight.toPx().roundToInt().toDp() }
 
     val inheritedAmbient = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current
     val ambient = rememberPosterAmbient(
@@ -658,18 +663,48 @@ fun MediaDetailScreen(
                                 com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
                                 92
                             )
+                            val coverHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { coverHeight.toPx().coerceAtLeast(1f) }
+                            val heroScrollOffset by remember(listState) {
+                                derivedStateOf {
+                                    if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else coverHeightPx
+                                }
+                            }
+                            val heroScrollFrac = (heroScrollOffset / coverHeightPx).coerceIn(0f, 1f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .clipToBounds()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                                     .drawWithContent {
                                         drawContent()
                                         drawRect(
-                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(),
+                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(
+                                                startY = 0f,
+                                                endY = size.height
+                                            ),
+                                            topLeft = Offset(-2f, -2f),
+                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
                                             blendMode = BlendMode.DstIn
+                                        )
+                                        val clearY = kotlin.math.floor(size.height * 0.95f)
+                                        drawRect(
+                                            color = Color.Transparent,
+                                            topLeft = Offset(-2f, clearY),
+                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
+                                            blendMode = BlendMode.Clear
                                         )
                                     }
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            translationY = heroScrollOffset * 0.20f
+                                            val s = 1f + heroScrollFrac * 0.025f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                ) {
                                 if (heroDetailImg.isNotBlank()) {
                                     val heroRequest = remember(heroDetailImg, item.id, item.backdropTag, item.primaryTag) {
                                         ImageCacheHelper.buildCachedImageRequest(
@@ -703,25 +738,34 @@ fun MediaDetailScreen(
                                         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
                                         label = "detailHeroRevealScale"
                                     )
+                                    val allowHdUpgrade = hasInitialHero && !initialHeroTopAligned && heroReady
                                     val hdCrossfadeAlpha by animateFloatAsState(
-                                        targetValue = if (hasInitialHero && isTransitionSettled && heroReady) 1f else 0f,
-                                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                        targetValue = if (allowHdUpgrade && isTransitionSettled) 1f else 0f,
+                                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
                                         label = "detailHeroHdCrossfade"
                                     )
-                                    if (!heroFailed) {
+                                    if (!heroFailed || hasInitialHero) {
                                         if (hasInitialHero) {
-                                            val initialHeroAlign = remember(initialHeroPainter) {
-                                                val sz = initialHeroPainter?.intrinsicSize
-                                                if (sz != null && sz != androidx.compose.ui.geometry.Size.Unspecified &&
-                                                    sz.width.isFinite() && sz.height.isFinite() && sz.height > sz.width
-                                                ) Alignment.TopCenter else Alignment.Center
-                                            }
+                                            val settledZoom = com.prism.player.core.player.HeroTransitionMath.posterZoomScale(1f)
+                                            val settledShiftY = coverHeightPx * com.prism.player.core.player.HeroTransitionMath.posterVerticalShiftFraction(
+                                                flightP = 1f,
+                                                heroTopAligned = initialHeroTopAligned
+                                            )
+                                            val settledOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, if (initialHeroTopAligned) 0f else 0.5f)
+                                            val initialHeroAlign = if (initialHeroTopAligned) Alignment.TopCenter else Alignment.Center
                                             androidx.compose.foundation.Image(
                                                 painter = initialHeroPainter!!,
                                                 contentDescription = item.name,
                                                 contentScale = ContentScale.Crop,
                                                 alignment = initialHeroAlign,
-                                                modifier = Modifier.fillMaxSize()
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        transformOrigin = settledOrigin
+                                                        scaleX = settledZoom
+                                                        scaleY = settledZoom
+                                                        translationY = settledShiftY
+                                                    }
                                             )
                                             if (hdCrossfadeAlpha > 0.005f) {
                                                 androidx.compose.foundation.Image(
@@ -730,7 +774,13 @@ fun MediaDetailScreen(
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .graphicsLayer { alpha = hdCrossfadeAlpha }
+                                                        .graphicsLayer {
+                                                            transformOrigin = settledOrigin
+                                                            scaleX = settledZoom
+                                                            scaleY = settledZoom
+                                                            translationY = settledShiftY
+                                                            alpha = hdCrossfadeAlpha
+                                                        }
                                                 )
                                             }
                                         } else {
@@ -805,6 +855,7 @@ fun MediaDetailScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
+                                }
                             }
 
                             Box(
@@ -819,7 +870,8 @@ fun MediaDetailScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                                    .padding(horizontal = 24.dp, vertical = 4.dp)
+                                    .captionTarget(captionMotion, captionMotion?.captions?.title),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 if (!item.logoUrl.isNullOrBlank()) {
@@ -848,6 +900,7 @@ fun MediaDetailScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
                                 .padding(horizontal = 22.dp, vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -885,7 +938,8 @@ fun MediaDetailScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 20.dp),
+                                        .height(22.dp)
+                                        .captionTarget(captionMotion, captionMotion?.captions?.ratings),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     MinimalRatingsLine(
@@ -911,6 +965,11 @@ fun MediaDetailScreen(
                             if (metaSubLine.isNotEmpty()) {
                                 Text(
                                     text = metaSubLine.joinToString(" · "),
+                                        modifier = Modifier.graphicsLayer {
+                                            val p = captionMotion?.progress?.invoke() ?: 1f
+                                            alpha = com.prism.player.core.player.HeroTransitionMath.detailTextReveal(p)
+                                            translationY = (1f - alpha) * 10.dp.toPx()
+                                        },
                                     color = textSecondary,
                                     fontSize = 11.5.sp,
                                     textAlign = TextAlign.Center,
@@ -921,10 +980,18 @@ fun MediaDetailScreen(
 
                             // 按实际媒体信息绘制规格标识
                             if (settings.enableMediaBadges && coreHeaderBadges.isNotEmpty()) {
+                                val borderlessPack = activeBadgePack.id == BadgePackManager.MONO_VECTOR_PACK_ID ||
+                                    activeBadgePack.rules.any { it.iconUrl.isNotBlank() }
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                    horizontalArrangement = Arrangement.spacedBy(if (borderlessPack) 8.dp else 5.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            val p = captionMotion?.progress?.invoke() ?: 1f
+                                            alpha = com.prism.player.core.player.HeroTransitionMath.detailTextReveal(p)
+                                            translationY = (1f - alpha) * 10.dp.toPx()
+                                        }
                                 ) {
                                     coreHeaderBadges.forEach { tag ->
                                         PrismSpecBadge(tag = tag, pack = activeBadgePack, compact = false)
@@ -2866,13 +2933,27 @@ internal fun MinimalRatingsLine(
                         entry.url?.let(onOpenUrl)
                     }
                 ) {
-                    RatingBrandIcon(kind = entry.kind, numericValue = entry.numericValue, compact = dense)
+                    Box(
+                        modifier = Modifier.height(if (dense) 14.dp else 15.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RatingBrandIcon(kind = entry.kind, numericValue = entry.numericValue, compact = dense)
+                    }
                     Text(
                         text = entry.scoreText,
                         color = textPrimary,
                         fontSize = scoreFont,
+                        lineHeight = (scoreFont.value + 1f).sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        style = androidx.compose.ui.text.TextStyle(
+                            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                                alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+                            ),
+                            fontFeatureSettings = "tnum"
+                        )
                     )
                 }
             }
@@ -2903,7 +2984,14 @@ private fun RatingBrandIcon(kind: String, numericValue: Double, compact: Boolean
                 fontSize = pillFontSize,
                 lineHeight = pillLineHeight,
                 fontWeight = FontWeight.ExtraBold,
-                maxLines = 1
+                maxLines = 1,
+                style = androidx.compose.ui.text.TextStyle(
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                        alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                        trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+                    )
+                )
             )
         }
     }
@@ -3213,7 +3301,7 @@ private fun VersionTile(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(18.dp),
+                .heightIn(min = 18.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             if (versionTags.isNotEmpty()) {
@@ -3294,7 +3382,10 @@ private fun VersionPicker(background: com.kyant.backdrop.backdrops.LayerBackdrop
     val labelsByKey = linkedMapOf("画质" to listOf("最高","最低"), "码率" to listOf("最高","最低"),
         "动态范围" to listOf("SDR","HDR","杜比视界"), "帧率" to listOf("高帧率","标准帧率"),
         "服务器" to sorted.map { it.server.id }.distinct())
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = dismiss) {
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = dismiss,
+        containerColor = if (LocalIsDarkTheme.current) Color(0xFF141824) else Color(0xFFF6F7FB)
+    ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("资源 · ${sorted.size}", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             androidx.compose.material3.TextButton({ filters.clear(); resetManual() }) { Text("重置") }

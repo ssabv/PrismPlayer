@@ -2549,6 +2549,21 @@ object DownloadStorageLogic {
  * Pure Kotlin helpers for background disk prefetch progress estimation & subtle HUD badge text.
  */
 object DiskPrefetchLogic {
+    const val MPV_STARTUP_READAHEAD_SECS = 15
+    const val MPV_DISK_CACHE_READAHEAD_SECS = 3600
+
+    fun shouldStartBackgroundPrefetch(
+        firstFrameRendered: Boolean,
+        playbackReady: Boolean,
+        isPaused: Boolean,
+        ramAheadMs: Long,
+        minRamAheadMs: Long = 4_000L
+    ): Boolean {
+        if (!playbackReady) return false
+        if (isPaused) return true
+        return firstFrameRendered && ramAheadMs >= minRamAheadMs
+    }
+
     fun formatCompactPrefetchBadge(cachedBytes: Long, isActive: Boolean): String {
         if (!isActive || cachedBytes < 256L * 1024L) return ""
         val mb = cachedBytes.toDouble() / (1024.0 * 1024.0)
@@ -2671,9 +2686,9 @@ object DiskPrefetchLogic {
  * Pure Kotlin timing curve helpers keeping Home->Detail hero flight 1:1 aligned before cross-fade.
  */
 object HeroTransitionMath {
-    const val FLIGHT_END_HP = 0.72f
+    const val FLIGHT_END_HP = 0.70f
     const val CROSSFADE_START_HP = 0.74f
-    const val CROSSFADE_END_HP = 0.96f
+    const val CROSSFADE_END_HP = 0.94f
 
     private fun smoothStep(t: Float): Float {
         val x = t.coerceIn(0f, 1f)
@@ -2689,10 +2704,147 @@ object HeroTransitionMath {
         return 1f - smoothStep(fade)
     }
 
-    fun detailHeroAlpha(hp: Float): Float {
-        // 单调揭示，避免原来在 70% 处从 0.98 突降到 0。
-        return smoothStep((hp - 0.28f) / 0.46f)
+    // Use the same progress for opening, predictive back and cancellation.
+    // All transitions are strictly phased with zero body-text overlap and zero dead gap.
+    fun captionReveal(hp: Float): Float = smoothStep((hp - 0.74f) / 0.20f)
+    fun captionArrival(hp: Float): Float = smoothStep((hp - 0.70f) / 0.04f)
+    fun secondaryFade(hp: Float): Float = 1f - smoothStep(hp / 0.22f)
+    fun detailTextReveal(hp: Float): Float = smoothStep((hp - 0.22f) / 0.36f)
+
+    // Mask home rows completely before detail hero/text appear. Reverse gestures use the same curve.
+    fun homeCover(hp: Float): Float = smoothStep(hp / 0.22f)
+    fun detailCloseAlpha(hp: Float): Float = smoothStep((hp - 0.56f) / 0.38f)
+    fun homeCloseCover(hp: Float): Float = smoothStep(hp / 0.56f)
+    fun pagerTextAlpha(offset: Float): Float = smoothStep((.50f - kotlin.math.abs(offset)) / .38f)
+
+    fun detailHeroAlpha(hp: Float): Float = smoothStep((hp - 0.22f) / 0.24f)
+
+    const val SETTLED_POSTER_ZOOM = 1.045f
+    const val SETTLED_PORTRAIT_SHIFT_FRACTION = -0.028f
+    const val SETTLED_WIDE_SHIFT_FRACTION = -0.016f
+
+    /** 展开到详情页时的轻微聚焦放大（1.00 -> 1.045），详情页常驻同款变换确保零跳变，返回沿同一曲线缩回。 */
+    fun posterZoomScale(flightP: Float): Float = 1f + (SETTLED_POSTER_ZOOM - 1f) * flightP.coerceIn(0f, 1f)
+
+    /** 展开到详情页时的轻微上移焦点位移（竖版 -2.8% / 横版 -1.6%），详情页常驻同款位移确保零跳变。 */
+    fun posterVerticalShiftFraction(flightP: Float, heroTopAligned: Boolean): Float {
+        val t = flightP.coerceIn(0f, 1f)
+        return (if (heroTopAligned) SETTLED_PORTRAIT_SHIFT_FRACTION else SETTLED_WIDE_SHIFT_FRACTION) * t
     }
+}
+
+/**
+ * Pure Kotlin nearest-neighbor ordering for full-batch Home Hero carousel prefetching.
+ */
+object HeroPrefetchLogic {
+    fun orderedPrefetchIndices(
+        currentIndex: Int,
+        totalCount: Int,
+        maxPrefetch: Int = 12
+    ): List<Int> {
+        if (totalCount <= 1 || maxPrefetch <= 0) return emptyList()
+        val safeCur = ((currentIndex % totalCount) + totalCount) % totalCount
+        val limit = minOf(totalCount - 1, maxPrefetch)
+        val out = ArrayList<Int>(limit)
+        val seen = HashSet<Int>(limit + 1).apply { add(safeCur) }
+        var step = 1
+        while (out.size < limit && step < totalCount) {
+            val right = (safeCur + step) % totalCount
+            if (seen.add(right)) out.add(right)
+            if (out.size >= limit) break
+            val left = ((safeCur - step) % totalCount + totalCount) % totalCount
+            if (seen.add(left)) out.add(left)
+            step++
+        }
+        return out
+    }
+}
+
+/**
+ * Pure Kotlin integrity guard preventing truncated JPEG/PNG/WebP responses from reaching
+ * BitmapFactory (which draws solid black bars at the cut line) or polluting Coil's disk cache.
+ */
+object ImageIntegrityLogic {
+    private val IEND_BYTES = byteArrayOf(0x49, 0x45, 0x4E, 0x44) // "IEND"
+
+    fun isCompleteImageBytes(
+        bytes: ByteArray,
+        contentType: String?,
+        declaredContentLength: Long = -1L
+    ): Boolean {
+        if (bytes.isEmpty()) return false
+        if (declaredContentLength > 0L && bytes.size.toLong() < declaredContentLength) {
+            return false
+        }
+        val ct = contentType.orEmpty().lowercase(Locale.US)
+        val isJpeg = (bytes.size >= 2 && (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8) ||
+            ct.contains("jpeg") || ct.contains("jpg")
+        if (isJpeg) {
+            if (bytes.size < 4) return false
+            var end = bytes.size - 1
+            var zeros = 0
+            while (end >= 1 && bytes[end] == 0.toByte() && zeros < 16) {
+                end--
+                zeros++
+            }
+            if (end >= 1 && (bytes[end - 1].toInt() and 0xFF) == 0xFF && (bytes[end].toInt() and 0xFF) == 0xD9) {
+                return true
+            }
+            val start = (bytes.size - 16).coerceAtLeast(0)
+            for (i in bytes.size - 2 downTo start) {
+                if ((bytes[i].toInt() and 0xFF) == 0xFF && (bytes[i + 1].toInt() and 0xFF) == 0xD9) {
+                    return true
+                }
+            }
+            return false
+        }
+        val isPng = bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        if (isPng) {
+            if (bytes.size < 20) return false
+            val start = (bytes.size - 24).coerceAtLeast(8)
+            for (i in start..bytes.size - 4) {
+                if (bytes[i] == IEND_BYTES[0] &&
+                    bytes[i + 1] == IEND_BYTES[1] &&
+                    bytes[i + 2] == IEND_BYTES[2] &&
+                    bytes[i + 3] == IEND_BYTES[3]
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+        val isWebp = bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        if (isWebp) {
+            val chunkSize = (bytes[4].toLong() and 0xFFL) or
+                ((bytes[5].toLong() and 0xFFL) shl 8) or
+                ((bytes[6].toLong() and 0xFFL) shl 16) or
+                ((bytes[7].toLong() and 0xFFL) shl 24)
+            return bytes.size.toLong() >= chunkSize + 8L
+        }
+        return true
+    }
+}
+
+/**
+ * Pure Kotlin server ping classification so untested (-1) and timed-out (-2) servers are never
+ * mistakenly counted as reachable in speed-test summaries.
+ */
+object ServerPingSummaryLogic {
+    const val PING_UNTESTED = -1L
+    const val PING_UNREACHABLE = -2L
+
+    fun isReachable(pingMs: Long): Boolean = pingMs >= 0L
+
+    fun summarize(pingsMs: List<Long>): Pair<Int, Int> =
+        pingsMs.count { isReachable(it) } to pingsMs.size
 }
 
 /**
@@ -2708,6 +2860,8 @@ object ExitTransitionAngleLogic {
  * Pure Kotlin scheduler and batch selector for periodic Home Hero carousel refresh.
  */
 object HeroBatchRefreshLogic {
+    fun needsInitialLoad(hasHeroes: Boolean, hasShelves: Boolean) = !hasHeroes && !hasShelves
+
     const val DEFAULT_AUTO_REFRESH_INTERVAL_MS: Long = 10L * 60L * 1000L
 
     fun shouldAutoRefresh(

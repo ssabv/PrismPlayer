@@ -77,6 +77,20 @@ internal fun validServerIcon(url: String): Boolean {
  */
 internal object ServerIconStore {
     private const val DIR_NAME = "prism_server_icons"
+    private val resolved = android.util.LruCache<String, File>(64)
+    private val locks = Array(32) { kotlinx.coroutines.sync.Mutex() }
+
+    fun cached(key: String): File? = resolved.get(key)
+
+    suspend fun resolve(key: String, load: suspend () -> File?): File? {
+        val lock = locks[Math.floorMod(key.hashCode(), locks.size)]
+        lock.lock()
+        try {
+            return cached(key) ?: load()?.also { resolved.put(key, it) }
+        } finally {
+            lock.unlock()
+        }
+    }
 
     private fun dir(context: Context): File = File(context.filesDir, DIR_NAME).apply { mkdirs() }
 
@@ -120,7 +134,6 @@ internal object ServerIconStore {
                 val tmp = File(target.parentFile, target.name + ".tmp")
                 tmp.writeBytes(bytes)
                 tmp.renameTo(target)
-                true
             }
         }.getOrDefault(false)
     }
@@ -252,19 +265,17 @@ fun PrismServerAvatar(
     val serverId = server?.id.orEmpty()
 
     var loadFailed by remember(customUrl, serverId, base) { mutableStateOf(false) }
-    val persistedFile by produceState<File?>(
-        initialValue = when {
-            hasValidCustom -> ServerIconStore.localFileForUrl(context, customUrl).takeIf { it.exists() && it.length() >= 64L }
-            server != null -> ServerIconStore.localFileForServerFavicon(context, serverId, base).takeIf { it.exists() && it.length() >= 64L }
-            else -> null
-        },
-        customUrl, serverId, base
-    ) {
-        value = when {
-            hasValidCustom -> ServerIconStore.fetchAndPersistUrl(context, customUrl)
-            server != null -> ServerIconStore.fetchAndPersistServerFavicon(context, server)
-            else -> null
-        }
+    val cacheId = if (hasValidCustom) customUrl else "$serverId|$base"
+    val persistedFile = androidx.compose.runtime.key(cacheId) {
+        produceState<File?>(initialValue = ServerIconStore.cached(cacheId)) {
+            if (value == null) value = ServerIconStore.resolve(cacheId) {
+                when {
+                    hasValidCustom -> ServerIconStore.fetchAndPersistUrl(context, customUrl)
+                    server != null -> ServerIconStore.fetchAndPersistServerFavicon(context, server)
+                    else -> null
+                }
+            }
+        }.value
     }
 
     Box(
@@ -274,7 +285,7 @@ fun PrismServerAvatar(
         contentAlignment = Alignment.Center
     ) {
         ServerBrandFallbackIcon(protocol = server?.protocol, size = size)
-        val model: Any? = persistedFile ?: customUrl.takeIf { hasValidCustom }
+        val model: Any? = persistedFile
         if (model != null && !loadFailed) {
             AsyncImage(
                 model = model,
@@ -329,11 +340,14 @@ internal fun ServerIconPicker(icon: String, select: (String) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (validServerIcon(icon)) {
             val ctx = LocalContext.current
-            val f by produceState<File?>(
-                initialValue = ServerIconStore.localFileForUrl(ctx, icon).takeIf { it.exists() && it.length() >= 64L },
-                icon
-            ) { value = ServerIconStore.fetchAndPersistUrl(ctx, icon) }
-            AsyncImage(f ?: icon, null, Modifier.size(34.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            val f = androidx.compose.runtime.key(icon) {
+                produceState<File?>(initialValue = ServerIconStore.cached(icon)) {
+                    if (value == null) value = ServerIconStore.resolve(icon) {
+                        ServerIconStore.fetchAndPersistUrl(ctx, icon)
+                    }
+                }.value
+            }
+            AsyncImage(f, null, Modifier.size(34.dp).clip(CircleShape), contentScale = ContentScale.Crop)
         }
         TextButton(
             { open = true },

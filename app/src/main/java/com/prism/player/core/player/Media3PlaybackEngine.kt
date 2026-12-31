@@ -32,6 +32,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
@@ -739,7 +740,8 @@ class Media3PlaybackEngine : PlaybackEngine {
         source: MediaSource,
         isLoopbackProxy: Boolean,
         targetUri: String,
-        upstream: DataSource.Factory
+        upstream: DataSource.Factory,
+        preResolvedCache: SimpleCache? = null
     ): DataSource.Factory {
         val cfg = _renderConfig.value
         stopBackgroundDiskPrefetch()
@@ -763,7 +765,7 @@ class Media3PlaybackEngine : PlaybackEngine {
         }
         return runCatching {
             PlaybackDiskCache.markSessionActive()
-            val cache = PlaybackDiskCache.getExoCache(ctx, cfg.diskCacheMaxMb)
+            val cache = preResolvedCache ?: PlaybackDiskCache.getExoCache(ctx, cfg.diskCacheMaxMb)
             val baseKey = listOfNotNull(
                 source.serverId?.takeIf { it.isNotBlank() },
                 source.mediaItemId,
@@ -785,7 +787,7 @@ class Media3PlaybackEngine : PlaybackEngine {
             activeDiskCacheKey = resolvedKey
             activeCacheDataSourceFactory = writerFactory
             activeDiskPrefetchUri = targetUri
-            activeDiskTotalBytes = PlaybackDiskCache.contentLengthForKey(resolvedKey).takeIf { it > 0L } ?: -1L
+            activeDiskTotalBytes = -1L
             scheduleDiskPrefetch()
             DataSource.Factory {
                 val delegate = reader.createDataSource()
@@ -836,17 +838,31 @@ class Media3PlaybackEngine : PlaybackEngine {
         val uri = activeDiskPrefetchUri
         val budget = _renderConfig.value.diskCacheMaxMb.coerceIn(128, 2048) * 1024L * 1024L * 85 / 100
         diskPrefetchJob = scope.launch {
-            delay(450L)
-            // Wait for the extractor to finish index probes / seek and prime RAM first.
+            delay(1000L)
+            // 等待首帧出画且内存已储备足够缓冲（或已处于暂停状态），避免预读抢占起播带宽。
             while (isActive && activeCacheDataSourceFactory === factory) {
                 val player = exoPlayer ?: return@launch
                 if (player.playbackState == Player.STATE_ENDED) return@launch
-                if (playbackReadEnd >= 0 && player.playbackState == Player.STATE_READY &&
-                    player.bufferedPosition > player.currentPosition) break
-                delay(200L)
+                val ramAheadMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+                if (playbackReadEnd >= 0 && DiskPrefetchLogic.shouldStartBackgroundPrefetch(
+                        firstFrameRendered = _state.value.firstFrameRendered,
+                        playbackReady = player.playbackState == Player.STATE_READY,
+                        isPaused = !player.playWhenReady,
+                        ramAheadMs = ramAheadMs
+                    )
+                ) break
+                delay(250L)
             }
             if (!isActive || activeCacheDataSourceFactory !== factory) return@launch
             val safeStart = playbackReadEnd
+            if (activeDiskTotalBytes <= 0L) {
+                val metaLen = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    PlaybackDiskCache.contentLengthForKey(cacheKey)
+                }
+                if (metaLen > 0L && activeCacheDataSourceFactory === factory) {
+                    activeDiskTotalBytes = metaLen
+                }
+            }
             val total = activeDiskTotalBytes
             val length = if (total > 0) minOf(budget, total - safeStart) else budget
             if (length <= 0L || safeStart < 0L) return@launch
@@ -928,43 +944,46 @@ class Media3PlaybackEngine : PlaybackEngine {
         subtitleDelayRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
         subtitleDelayRefreshRunnable = null
 
-        runOnMain {
-            if (openSeq.get() != mySeq) return@runOnMain
-            val resolvedUri = resolveStrmIfNeeded(ctx, source)
-            val isLoopbackProxy = resolvedUri.startsWith("http://127.0.0.1:")
-            val isRemoteHttp = !source.isLocalUri &&
-                (resolvedUri.startsWith("http://", ignoreCase = true) || resolvedUri.startsWith("https://", ignoreCase = true)) &&
-                !isLoopbackProxy
-            val entryUrl = source.entryUri.ifBlank { resolvedUri }
-            val sessionHeaders = buildMap {
-                put("User-Agent", source.userAgent.ifBlank { PRISM_DEFAULT_USER_AGENT })
-                putAll(source.customHeaders)
-                if (source.authorization.isNotBlank()) put("Authorization", source.authorization)
-            }
-            val newSession = if (isRemoteHttp) {
-                SignedUrlSession(
-                    client = probeOkHttpClient,
-                    entryUrl = entryUrl,
-                    initialResolvedUrl = resolvedUri,
-                    headers = sessionHeaders,
-                    mediaKey = "${source.serverId.orEmpty()}|${source.mediaItemId.orEmpty()}|${source.mediaSourceId.orEmpty()}",
-                    requireStrictRangeProbe = false
-                )
-            } else null
+        val openBlock: (SimpleCache?) -> Unit = { preResolvedCache ->
+            runOnMain {
+                if (openSeq.get() != mySeq) return@runOnMain
+                val resolvedUri = resolveStrmIfNeeded(ctx, source)
+                val isLoopbackProxy = resolvedUri.startsWith("http://127.0.0.1:")
+                val isRemoteHttp = !source.isLocalUri &&
+                    (resolvedUri.startsWith("http://", ignoreCase = true) || resolvedUri.startsWith("https://", ignoreCase = true)) &&
+                    !isLoopbackProxy
+                val entryUrl = source.entryUri.ifBlank { resolvedUri }
+                val sessionHeaders = buildMap {
+                    put("User-Agent", source.userAgent.ifBlank { PRISM_DEFAULT_USER_AGENT })
+                    putAll(source.customHeaders)
+                    if (source.authorization.isNotBlank()) put("Authorization", source.authorization)
+                }
+                val newSession = if (isRemoteHttp) {
+                    SignedUrlSession(
+                        client = probeOkHttpClient,
+                        entryUrl = entryUrl,
+                        initialResolvedUrl = resolvedUri,
+                        headers = sessionHeaders,
+                        mediaKey = "${source.serverId.orEmpty()}|${source.mediaItemId.orEmpty()}|${source.mediaSourceId.orEmpty()}",
+                        requireStrictRangeProbe = false
+                    )
+                } else null
 
-            val headers = buildMap {
-                putAll(source.customHeaders)
-                if (source.authorization.isNotBlank() && sameOrigin(resolvedUri, entryUrl)) {
-                    put("Authorization", source.authorization)
+                val headers = buildMap {
+                    putAll(source.customHeaders)
+                    if (source.authorization.isNotBlank() && sameOrigin(resolvedUri, entryUrl)) {
+                        put("Authorization", source.authorization)
+                    }
                 }
-            }
-            val httpFactory = OkHttpDataSource.Factory(if (isLoopbackProxy) loopbackOkHttpClient else okHttpClient).apply {
-                setUserAgent(source.userAgent.ifBlank { PRISM_DEFAULT_USER_AGENT })
-                if (!isLoopbackProxy && headers.isNotEmpty()) {
-                    setDefaultRequestProperties(headers)
+                val httpFactory = OkHttpDataSource.Factory(if (isLoopbackProxy) loopbackOkHttpClient else okHttpClient).apply {
+                    setUserAgent(source.userAgent.ifBlank { PRISM_DEFAULT_USER_AGENT })
+                    if (!isLoopbackProxy && headers.isNotEmpty()) {
+                        setDefaultRequestProperties(headers)
+                    }
                 }
-            }
-            val remoteFactory: DataSource.Factory = wrapWithDiskCacheIfNeeded(ctx, source, isLoopbackProxy, resolvedUri, httpFactory)
+                val remoteFactory: DataSource.Factory = wrapWithDiskCacheIfNeeded(
+                    ctx, source, isLoopbackProxy, resolvedUri, httpFactory, preResolvedCache
+                )
             val dataSourceFactory = DefaultDataSource.Factory(ctx, remoteFactory)
             val mediaSourceFactory = buildMediaSourceFactory(dataSourceFactory, isLoopbackProxy = isLoopbackProxy)
 
@@ -1035,6 +1054,23 @@ class Media3PlaybackEngine : PlaybackEngine {
             val openMsg = "打开片源: ${source.displayName} -> ${redactSensitiveUrl(resolvedUri)} (loopback=$isLoopbackProxy paused=$startPaused)"
             addLog("info", "media3", openMsg)
             PrismDiagLog.log("M3", openMsg)
+            }
+        }
+
+        val cfgNow = _renderConfig.value
+        val mayNeedDiskCache = cfgNow.diskCacheEnabled &&
+            !source.isLocalUri &&
+            !source.uri.startsWith("http://127.0.0.1:")
+        val warmCache = if (mayNeedDiskCache) PlaybackDiskCache.peekExoCache(cfgNow.diskCacheMaxMb) else null
+        if (mayNeedDiskCache && warmCache == null) {
+            scope.launch {
+                val resolvedCache = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { PlaybackDiskCache.getExoCache(ctx, cfgNow.diskCacheMaxMb) }.getOrNull()
+                }
+                if (openSeq.get() == mySeq) openBlock(resolvedCache)
+            }
+        } else {
+            openBlock(warmCache)
         }
     }
 
@@ -1411,17 +1447,18 @@ class Media3PlaybackEngine : PlaybackEngine {
                     val ramBufMs = p.bufferedPosition.coerceAtLeast(pos).coerceAtMost(if (dur > 0L) dur else Long.MAX_VALUE)
                     val bufDurSec = ((ramBufMs - pos).coerceAtLeast(0L) / 1000.0)
                     val diskEnabled = activeDiskCacheEnabled
-                    if (diskEnabled && activeDiskTotalBytes <= 0L) {
-                        val metaLen = PlaybackDiskCache.contentLengthForKey(activeDiskCacheKey)
-                        if (metaLen > 0L) activeDiskTotalBytes = metaLen
-                    }
                     val vRate = p.videoFormat?.bitrate?.takeIf { it > 0 }?.toLong() ?: 0L
                     val aRate = p.audioFormat?.bitrate?.takeIf { it > 0 }?.toLong() ?: 0L
                     val bitrateBps = (vRate + aRate).coerceAtLeast(1_500_000L).let {
                         if (vRate == 0L && aRate == 0L) 8_000_000L else it
                     }
                     val diskSnap = if (diskEnabled && dur > 0L) {
-                        val spans = PlaybackDiskCache.cachedSpansForKey(activeDiskCacheKey)
+                        val cacheKey = activeDiskCacheKey
+                        val (metaLen, spans) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            val len = if (activeDiskTotalBytes <= 0L) PlaybackDiskCache.contentLengthForKey(cacheKey) else activeDiskTotalBytes
+                            len to PlaybackDiskCache.cachedSpansForKey(cacheKey)
+                        }
+                        if (metaLen > 0L && activeDiskTotalBytes <= 0L) activeDiskTotalBytes = metaLen
                         DiskPrefetchLogic.computeMedia3DiskCacheState(
                             positionMs = pos,
                             durationMs = dur,

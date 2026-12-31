@@ -80,7 +80,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.prism.player.core.cache.ImageCacheHelper
 import com.prism.player.core.player.DualEngineController
 import com.prism.player.core.player.EngineType
 import com.prism.player.core.player.HwdecMode
@@ -494,6 +493,7 @@ private fun PrismApp(
 
     var selectedTab by remember { mutableStateOf(PrismTab.LIBRARY) }
     var settingsSubPageOpen by remember { mutableStateOf(false) }
+    var openAddServer by remember { mutableStateOf(false) }
     var resourceEditorOpen by remember { mutableStateOf(false) }
     var pendingSettingsCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var inPlayerScreen by remember { mutableStateOf(false) }
@@ -540,7 +540,7 @@ private fun PrismApp(
     val hideUnderlyingPages = activeFlight?.hideUnderlying ?: inPlayerScreen
     // 首页轮播 Hero 海报正在由详情转场飞行层接管时，首页那张原海报停止绘制，避免双层叠加与残影。
     // 点击进详情的第一帧就同步隐藏（不等动画回调），由飞行层用点击时同一 Painter 原地接管。
-    val topHeroDetailEntry = detailEntries.lastOrNull()?.takeIf { it.sourceBounds?.isFullBleedHero == true }
+    val topHeroDetailEntry = detailEntries.lastOrNull { it.sourceBounds?.isFullBleedHero == true }
     var heroFallbackExitEntryId by remember { mutableStateOf<String?>(null) }
     val heroPosterVisible = !(topHeroDetailEntry != null &&
         topHeroDetailEntry.sourceBounds?.heroPainter != null &&
@@ -604,6 +604,10 @@ private fun PrismApp(
     var activePlayerLogoTag by remember { mutableStateOf<String?>(null) }
     var activePlayerLogoItemId by remember { mutableStateOf<String?>(null) }
     var showSearchDialog by remember { mutableStateOf(false) }
+    val checkUpdate = com.prism.player.ui.screens.rememberReleaseCheck(
+        visible = !isPlayerOrTransitionActive && detailEntries.isEmpty() && !inPipMode,
+        auto = selectedTab == PrismTab.LIBRARY && !showSearchDialog
+    )
     var showDownloadsScreen by remember { mutableStateOf(false) }
     val enqueueDownloadItem: (MediaItem, MediaServerConfig?, String?) -> Unit = { item, explicitServer, preferredMsId ->
         scope.launch {
@@ -782,7 +786,7 @@ private fun PrismApp(
         serverStore.holdResumeOrderForPlayer()
         activePlayingItem = item
         stopReportedForCurrentSession = false
-        controller.stopPlayback(clearSessionEnhancements = false)
+        controller.stopPlayback(clearSessionEnhancements = false, clearDiskCache = false)
         isResolvingPlaySource = true
         inPlayerScreen = true
         resolvePlayJob = scope.launch {
@@ -852,7 +856,7 @@ private fun PrismApp(
             serverStore.holdResumeOrderForPlayer()
             activePlayingItem = item
             stopReportedForCurrentSession = false
-            controller.stopPlayback()
+            controller.stopPlayback(clearDiskCache = false)
             isResolvingPlaySource = true
 
             val flight = PlaybackFlight(
@@ -937,7 +941,7 @@ private fun PrismApp(
             pendingOpenAction = null
             activePlayingItem = null
             stopReportedForCurrentSession = false
-            controller.stopPlayback()
+            controller.stopPlayback(clearDiskCache = false)
             isResolvingPlaySource = true
             activeFlight = flight
             playerTransition = PlayerTransitionState(
@@ -1065,6 +1069,10 @@ private fun PrismApp(
         // Non-player stack stays composed when hidden so Detail/Browse/Home preserve scroll,
         // season, episode, and version selections without landscape reflow or draw overhead.
         Box(modifier = Modifier.fillMaxSize().freezeWhenHidden(hideUnderlyingPages)) {
+            var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette
+            ) {
             // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
             val shellSlide = remember { com.prism.player.ui.components.PushParent() }
             val episodeSlide = remember { com.prism.player.ui.components.PushParent() }
@@ -1081,10 +1089,6 @@ private fun PrismApp(
                         clip = r > 0.005f
                         shape = if (r > 0.005f) RoundedCornerShape((24f * r).dp) else RectangleShape
                     }
-            ) {
-            var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
-            androidx.compose.runtime.CompositionLocalProvider(
-                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette
             ) {
             Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).nestedScroll(dockScrollConnection)) {
             Box(modifier = Modifier.fillMaxSize().layerBackdrop(backdrop)) {
@@ -1116,7 +1120,7 @@ private fun PrismApp(
                         heroLastRefreshElapsedMs = heroLastRefreshElapsedMs,
                         onAutoRefreshHeroBatch = { serverStore.refreshHeroBatchSilently() },
                         serverResumeItems = serverResumeItems,
-                        isServerLoading = isServerLoading,
+                        isHomePullRefreshing = serverStore.homePullRefreshing.collectAsStateWithLifecycle().value,
                         heroPosterVisible = heroPosterVisible,
                         onSelectServer = { serverStore.selectServer(it) },
                         onRefreshServer = { serverStore.refreshActiveServer(forceRefreshHero = true) },
@@ -1139,7 +1143,11 @@ private fun PrismApp(
                             inPlayerScreen = true
                         },
                         onOpenContinueWatching = { continueWatchingOpen = true },
-                        onOpenVerificationLab = { selectedTab = PrismTab.RESOURCES }
+                        onAddFirstServer = { openAddServer = true; selectedTab = PrismTab.RESOURCES },
+                        onOpenLocalVideo = { source ->
+                            controller.open(source, controller.resolveTargetEngine(source, settings.enginePreference), autoFallbackToMpv = settings.enginePreference == com.prism.player.core.settings.EnginePreference.AUTO)
+                            inPlayerScreen = true
+                        }
                     )
 
                     PrismTab.CONTINUE -> ContinueWatchingScreen(
@@ -1172,6 +1180,8 @@ private fun PrismApp(
                     )
 
                     PrismTab.RESOURCES -> ResourceLibraryScreen(
+                        openAddOnEntry = openAddServer,
+                        onAddRequestConsumed = { openAddServer = false },
                         servers = servers,
                         activeServer = activeServer,
                         isServerLoading = isServerLoading,
@@ -1208,6 +1218,7 @@ private fun PrismApp(
                     )
 
                     PrismTab.SETTINGS -> SettingsScreen(
+                        onCheckUpdate = checkUpdate,
                         settings = settings,
                         servers = servers,
                         activeEngineType = activeEngineType,
@@ -1271,7 +1282,6 @@ private fun PrismApp(
                 )
             }
         }
-            }
 
         // 独立「继续观看」二级页：入栈覆盖首页与底部 Dock，Predictive Back 原路退回首页。
         HorizontalPushHost(
@@ -1345,7 +1355,10 @@ private fun PrismApp(
             onDismissFinished = { showSearchDialog = false }
         ) { close ->
             com.prism.player.ui.screens.PrismSearchPage(servers, (serverHeroItems + libraryShelves.flatMap { it.items } + serverResumeItems).distinctBy { it.serverId to it.id }, detailEntries.isEmpty() && !isPlayerOrTransitionActive,
-                close, openDetailWithOrigin, showRatingBadge = settings.showRatingBadge)
+                close, openDetailWithOrigin,
+                    addServer = { openAddServer = true; selectedTab = PrismTab.RESOURCES },
+                    openDiagnostics = { pendingSettingsCategory = SettingsCategory.DIAGNOSTICS_LAB; selectedTab = PrismTab.SETTINGS },
+                    showRatingBadge = settings.showRatingBadge)
         }
 
             } // end baseDetailRecession Box
@@ -1354,44 +1367,6 @@ private fun PrismApp(
         val nestedRecessions = remember { mutableMapOf<Int, com.prism.player.ui.components.DetailRecessionState>() }
         detailEntries.forEachIndexed { idx, entry ->
             key(entry.entryId) {
-                // 详情页一入栈（转场动画刚开始）就在后台预取主图与 w1600 背景：
-                // 缓存键与 MediaDetailScreen 里 AsyncImage 完全一致，Coil 复用同一在途请求 / 内存缓存，二级页海报更快出图
-                LaunchedEffect(entry.entryId) {
-                    val dItem = entry.item
-                    if (dItem.primaryUrl.isNotBlank()) {
-                        ImageCacheHelper.prefetch(
-                            context,
-                            ImageCacheHelper.buildCachedImageRequest(
-                                context = context,
-                                url = dItem.primaryUrl,
-                                itemId = dItem.id,
-                                imageType = "primary",
-                                imageTag = dItem.primaryTag,
-                                sizeTier = "w600"
-                            )
-                        )
-                    }
-                    val heroRaw = dItem.heroBackdropUrl.ifBlank { dItem.backdropUrl }
-                    val hero = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
-                        heroRaw,
-                        com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
-                        92
-                    )
-                    if (hero.isNotBlank()) {
-                        ImageCacheHelper.prefetch(
-                            context,
-                            ImageCacheHelper.buildCachedImageRequest(
-                                context = context,
-                                url = hero,
-                                itemId = dItem.id,
-                                imageType = "backdrop",
-                                imageTag = dItem.backdropTag,
-                                sizeTier = "w1600",
-                                placeholderKey = ImageCacheHelper.cacheKey(dItem.id, "primary", dItem.primaryTag, "w600")
-                            )
-                        )
-                    }
-                }
                 val myRecessionFromAbove = nestedRecessions.getOrPut(idx) {
                     com.prism.player.ui.components.DetailRecessionState()
                 }
@@ -1416,7 +1391,15 @@ private fun PrismApp(
                     backEnabled = !isPlayerOrTransitionActive && idx == detailEntries.lastIndex && episodeListTarget == null,
                     enterDurationMs = settings.transitionDurationMs,
                     recessionState = parentRecessionTarget,
-                    onHeroFallbackExit = { heroFallbackExitEntryId = entry.entryId },
+                    onHeroFallbackExit = { active ->
+                        heroFallbackExitEntryId = if (active) {
+                            entry.entryId
+                        } else if (heroFallbackExitEntryId == entry.entryId) {
+                            null
+                        } else {
+                            heroFallbackExitEntryId
+                        }
+                    },
                     onDismissFinished = { serverStore.popDetailById(entry.entryId) }
                 ) { requestClose, isTransitionSettled, onHeroTargetBounds ->
                     MediaDetailScreen(
@@ -1439,6 +1422,7 @@ private fun PrismApp(
                         activeEngineType = activeEngineType,
                         isTransitionSettled = isTransitionSettled,
                         initialHeroPainter = entry.sourceBounds?.takeIf { it.isFullBleedHero }?.heroPainter,
+                        initialHeroTopAligned = entry.sourceBounds?.heroTopAligned == true,
                         onHeroBoundsChanged = onHeroTargetBounds,
                         onBack = requestClose,
                         onRefresh = {
@@ -1551,7 +1535,7 @@ private fun PrismApp(
         ) { requestClose ->
             val targetPair = episodeListTarget
             val epEntry = targetPair?.let { (eid, _) -> detailEntries.firstOrNull { it.entryId == eid } }
-            if (epEntry != null && targetPair != null) {
+            if (epEntry != null) {
                 EpisodeListScreen(
                     seriesItem = epEntry.item,
                     settings = settings,
@@ -1573,13 +1557,14 @@ private fun PrismApp(
                 )
             }
         }
+            } // end LocalGlobalAmbientPalette CompositionLocalProvider
         }
 
         var playerAggregatedVersions by remember { mutableStateOf<List<MediaVersionOption>>(emptyList()) }
         var playerVersionsLoading by remember { mutableStateOf(false) }
         val detailMatchedVersions = detailEntries.lastOrNull()?.let { entry ->
             if (entry.versionOptions.any { option ->
-                option.item.id == playingSource?.mediaItemId && option.server.id == playingSource?.serverId
+                option.item.id == playingSource?.mediaItemId && option.server.id == playingSource.serverId
             }) entry.versionOptions else emptyList()
         }.orEmpty()
         LaunchedEffect(

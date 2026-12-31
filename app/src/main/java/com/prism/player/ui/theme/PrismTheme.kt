@@ -77,7 +77,7 @@ private val PrismLightColorScheme = lightColorScheme(
 
 @Composable
 fun PrismTheme(
-    themeMode: AppThemeMode = AppThemeMode.DARK,
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
     visualStyle: VisualStyle = VisualStyle.ICE_MIST,
     content: @Composable () -> Unit
 ) {

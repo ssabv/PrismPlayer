@@ -81,7 +81,7 @@ data class ServerHomeLayoutPrefs(
 
 data class PrismSettings(
     // Appearance & Transitions (Module 1)
-    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val visualStyle: VisualStyle = VisualStyle.ICE_MIST,
     val enablePosterDiffusion: Boolean = true,
     val glassLight: Int = 38,
@@ -562,7 +562,7 @@ class PrismPreferences(context: Context) {
                 .apply()
         }
         return PrismSettings(
-            themeMode = enumOrDefault(prefs.getString("theme_mode", null), AppThemeMode.DARK),
+            themeMode = enumOrDefault(prefs.getString("theme_mode", null), AppThemeMode.LIGHT),
             visualStyle = enumOrDefault(prefs.getString("visual_style", null), VisualStyle.ICE_MIST),
             enablePosterDiffusion = prefs.getBoolean("poster_diffusion", true),
             glassLight = prefs.getInt("glassLight", 38).coerceIn(0, 100),

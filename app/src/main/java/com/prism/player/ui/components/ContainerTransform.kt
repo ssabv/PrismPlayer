@@ -133,6 +133,7 @@ data class PosterOriginBounds(
     val heroTopAligned: Boolean = false,
     /** 点击首页轮播海报时保存的当前 Painter（仅当前 UI 会话），飞行层直接复用，避免重新异步取图造成闪帧。 */
     val heroPainter: Painter? = null,
+    val captions: HeroCaptions? = null,
     val transitionStyle: DetailTransitionStyle = DetailTransitionStyle.POSTER_CARD
 ) {
     companion object {
@@ -145,6 +146,7 @@ data class PosterOriginBounds(
             imageCacheKey: String = "",
             placeholderCacheKey: String = "",
             heroPainter: Painter? = null,
+            captions: HeroCaptions? = null,
             transitionStyle: DetailTransitionStyle = DetailTransitionStyle.POSTER_CARD,
             heroTopAligned: Boolean = false
         ): PosterOriginBounds {
@@ -161,6 +163,7 @@ data class PosterOriginBounds(
                 isFullBleedHero = isFullBleedHero,
                 heroTopAligned = heroTopAligned,
                 heroPainter = heroPainter,
+                captions = captions,
                 transitionStyle = transitionStyle
             )
         }
@@ -170,6 +173,8 @@ data class PosterOriginBounds(
 private val StandardEmphasizedEasing = CubicBezierEasing(0.16f, 0.90f, 0.20f, 1.0f)
 private val StandardExitEasing = CubicBezierEasing(0.24f, 0.08f, 0.16f, 1.0f)
 private val HeroSceneEasing = CubicBezierEasing(0.24f, 0.10f, 0.22f, 1.0f)
+private val HeroEnterEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
+private val HeroCloseEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
 
 private fun mixRect(a: Rect, b: Rect, p: Float): Rect {
     val t = p.coerceIn(0f, 1f)
@@ -209,13 +214,13 @@ private fun HeroFlightPoster(
             .crossfade(false)
             .build()
     }
-    val fallbackPainter = coil.compose.rememberAsyncImagePainter(
+    val fallbackPainter = if (origin.heroPainter != null) null else coil.compose.rememberAsyncImagePainter(
         model = request,
         contentScale = ContentScale.Crop,
         filterQuality = FilterQuality.High
     )
-    val painter: Painter = origin.heroPainter ?: fallbackPainter
-    val painterState = fallbackPainter.state
+    val painter: Painter = origin.heroPainter ?: fallbackPainter ?: return
+    val painterState = fallbackPainter?.state
     val ready = origin.heroPainter != null ||
         painterState is coil.compose.AsyncImagePainter.State.Success ||
         painterState is coil.compose.AsyncImagePainter.State.Error
@@ -238,28 +243,49 @@ private fun HeroFlightPoster(
         if (intrinsic == Size.Unspecified || !intrinsic.width.isFinite() || !intrinsic.height.isFinite() ||
             intrinsic.width <= 0f || intrinsic.height <= 0f
         ) return@Canvas
+        val clipLeft = kotlin.math.floor(frame.left)
+        val clipTop = kotlin.math.floor(frame.top)
+        val clipRight = kotlin.math.ceil(frame.right)
+        val clipBottom = kotlin.math.floor(frame.bottom)
+        if (clipRight <= clipLeft || clipBottom <= clipTop) return@Canvas
+        val featherHeight = (clipBottom - clipTop).coerceAtLeast(1f)
+        val drawBottom = kotlin.math.floor(clipTop + featherHeight * 0.955f).coerceAtLeast(clipTop + 1f)
         val fill = maxOf(frame.width / intrinsic.width, frame.height / intrinsic.height)
-        val drawn = Size(intrinsic.width * fill, intrinsic.height * fill)
+        val zoom = com.prism.player.core.player.HeroTransitionMath.posterZoomScale(progress)
+        val drawn = Size(intrinsic.width * fill * zoom, intrinsic.height * fill * zoom)
+        val shiftY = frame.height * com.prism.player.core.player.HeroTransitionMath.posterVerticalShiftFraction(
+            progress,
+            origin.heroTopAligned
+        )
         val centeredY = frame.center.y - drawn.height / 2f
         val topAlignedY = frame.top
-        val drawY = if (origin.heroTopAligned) topAlignedY else centeredY
-        clipRect(frame.left, frame.top, frame.right, frame.bottom) {
+        val drawY = (if (origin.heroTopAligned) topAlignedY else centeredY) + shiftY
+        clipRect(clipLeft, clipTop, clipRight, drawBottom) {
             translate(frame.center.x - drawn.width / 2f, drawY) {
                 with(painter) { draw(drawn, alpha = alpha.coerceIn(0f, 1f)) }
             }
         }
-        // 与首页 / 详情主视觉共用的底部羽化参数，飞行途中不出现跳变或硬切边。
+        // 三重防线杜绝 1px 亚像素黑线：扩大 DstIn 覆盖矩形 + 底部硬件级 Clear 清空透明区。
         drawRect(
             brush = com.prism.player.ui.theme.HeroFeatherSpec.flightBottomMaskBrush(
                 heroTopAligned = origin.heroTopAligned,
                 progress = progress,
-                startY = frame.top,
-                endY = frame.bottom
+                startY = clipTop,
+                endY = clipBottom
             ),
-            topLeft = Offset(frame.left, frame.top),
-            size = Size(frame.width, frame.height),
+            topLeft = Offset(-2f, -2f),
+            size = Size(this.size.width + 4f, this.size.height + 4f),
             blendMode = BlendMode.DstIn
         )
+        val clearY = kotlin.math.floor(clipTop + featherHeight * 0.945f)
+        if (clearY < this.size.height + 2f) {
+            drawRect(
+                color = Color.Transparent,
+                topLeft = Offset(-2f, clearY),
+                size = Size(this.size.width + 4f, (this.size.height - clearY + 4f).coerceAtLeast(0f)),
+                blendMode = BlendMode.Clear
+            )
+        }
     }
 }
 
@@ -285,7 +311,7 @@ fun ContainerTransformStackItem(
     backEnabled: Boolean = true,
     enterDurationMs: Int = 380,
     recessionState: DetailRecessionState? = null,
-    onHeroFallbackExit: () -> Unit = {},
+    onHeroFallbackExit: (Boolean) -> Unit = {},
     content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean, onHeroTargetBounds: (Rect?) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -309,6 +335,8 @@ fun ContainerTransformStackItem(
     val latestEnterMs by rememberUpdatedState(enterDurationMs)
     val latestOnDismiss by rememberUpdatedState(onDismissFinished)
     val latestOnHeroFallbackExit by rememberUpdatedState(onHeroFallbackExit)
+    fun heroEnterDurationMs(): Int = 360
+    fun heroCloseDurationMs(): Int = 300
     fun transitionDurationMs(): Int = (latestEnterMs * 1.36f).roundToInt().coerceIn(490, 660)
     fun inPlaceEnterDurationMs(): Int = (latestEnterMs * 1.08f).roundToInt().coerceIn(360, 480)
     fun inPlaceCloseDurationMs(): Int = (latestEnterMs * 0.72f).roundToInt().coerceIn(240, 340)
@@ -334,7 +362,7 @@ fun ContainerTransformStackItem(
                 targetValue = 1f,
                 animationSpec = when {
                     fromSearch -> spring(dampingRatio = 0.92f, stiffness = 310f)
-                    isHeroOrigin -> tween(durationMillis = transitionDurationMs(), easing = androidx.compose.animation.core.LinearEasing)
+                    isHeroOrigin -> tween(durationMillis = heroEnterDurationMs(), easing = androidx.compose.animation.core.LinearEasing)
                     isInPlaceOrigin -> tween(durationMillis = inPlaceEnterDurationMs(), easing = HeroSceneEasing)
                     else -> tween(durationMillis = transitionDurationMs(), easing = StandardEmphasizedEasing)
                 }
@@ -354,8 +382,8 @@ fun ContainerTransformStackItem(
                     val closeSpec: androidx.compose.animation.core.AnimationSpec<Float> = when {
                         fromSearch -> spring(dampingRatio = 0.96f, stiffness = 360f)
                         isHeroOrigin && origin != null -> {
-                            // 有锚点返回：基准时长约为展开的 0.66（约 340ms），收回更利落；手势已收回一部分时按剩余距离缩短。
-                            val full = (transitionDurationMs() * 0.66f).roundToInt().coerceAtLeast(70)
+                            // 有锚点返回：基准 270ms，手势已收回一部分时按剩余距离缩短。
+                            val full = heroCloseDurationMs()
                             val remaining = expandProgress.value.coerceIn(0f, 1f)
                             val ms = (full * sqrt(remaining.toDouble()).toFloat()).roundToInt().coerceIn(70, full)
                             tween(durationMillis = ms, easing = androidx.compose.animation.core.LinearEasing)
@@ -426,7 +454,7 @@ fun ContainerTransformStackItem(
             val hp = expandProgress.value.coerceIn(0f, 1f)
             val target = heroTargetRect
             val imageReadyForDraw = hero.heroPainter != null || heroImageReady
-            val flightP = HeroSceneEasing.transform(
+            val flightP = (if (isClosing) HeroCloseEasing else HeroEnterEasing).transform(
                 com.prism.player.core.player.HeroTransitionMath.flightFraction(hp)
             )
             // 飞行阶段保持飞行层 100% 不透明，到达 target 1:1 贴合后再平滑交叉淡出露出像素一致的详情头图；
@@ -436,41 +464,70 @@ fun ContainerTransformStackItem(
                 hasTarget = target != null,
                 isClosing = isClosing
             )
-            val detailContentAlpha = com.prism.player.core.player.HeroTransitionMath.detailHeroAlpha(hp)
-            val revealFrameBottom = if (target != null) {
-                lerp(hero.top + hero.height, target.bottom, flightP)
-            } else {
-                hero.top + hero.height
-            }
-            if (isClosing && target == null) {
-                // 详情已滚离顶部/拿不到头图锚点时退回普通退出：通知首页恢复显示自己的轮播海报。
-                SideEffect { latestOnHeroFallbackExit() }
-            }
+            val detailContentAlpha = if (hp >= 0.999f) 1f
+                else if (isClosing) com.prism.player.core.player.HeroTransitionMath.detailCloseAlpha(hp)
+                else com.prism.player.core.player.HeroTransitionMath.detailHeroAlpha(hp)
+            val isFallbackScrollExit = target == null && (isClosing || (isSettled && hp < 0.999f))
+            // 详情已滚离顶部/拿不到头图锚点时退回从下往上的渐变抹除退出，并通知首页恢复显示轮播海报；
+            // 若预测性返回中途取消，则重新交还飞行层接管。
+            SideEffect { latestOnHeroFallbackExit(isFallbackScrollExit) }
+            val curtain = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current?.ambientCanvas ?: bgColor
             Box(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
+                // The foreground poster stays visible. Separate the two lists before revealing text.
+                if (!isFallbackScrollExit && hp > 0f && hp < 1f) {
+                    val coverAlpha = if (isClosing) com.prism.player.core.player.HeroTransitionMath.homeCloseCover(hp)
+                        else com.prism.player.core.player.HeroTransitionMath.homeCover(hp)
+                    Box(Modifier.fillMaxSize().background(curtain.copy(alpha = coverAlpha)))
+                }
+                val exitP = HeroCloseEasing.transform(hp)
+                val contentModifier = if (isFallbackScrollExit) {
+                    Modifier
                         .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .graphicsLayer {
+                            translationY = -with(density) { 18.dp.toPx() } * (1f - exitP)
+                            alpha = smoothStep((exitP / 0.88f).coerceIn(0f, 1f))
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
                         .drawWithContent {
                             drawContent()
-                            // 详情内容跟随飞行海报底边柔边揭示，飞行未完成前顶部不提前抢画。
-                            if (hp < 0.999f) {
-                                val feather = 56.dp.toPx()
-                                val edge = lerp(revealFrameBottom.coerceIn(0f, size.height), size.height + feather, smoothStep(hp))
+                            val feather = 140.dp.toPx()
+                            val edge = lerp(0f, size.height + feather, exitP)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = (edge - feather).coerceAtLeast(0f),
+                                    endY = edge.coerceAtLeast(1f)
+                                ),
+                                topLeft = Offset(-2f, -2f),
+                                size = Size(size.width + 4f, size.height + 4f),
+                                blendMode = BlendMode.DstIn
+                            )
+                            if (edge < size.height + 2f) {
+                                val clearY = kotlin.math.floor(edge).coerceAtLeast(0f)
                                 drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black.copy(alpha = detailContentAlpha), Color.Transparent),
-                                        startY = edge - feather,
-                                        endY = edge
-                                    ),
-                                    blendMode = BlendMode.DstIn
+                                    color = Color.Transparent,
+                                    topLeft = Offset(-2f, clearY),
+                                    size = Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
+                                    blendMode = BlendMode.Clear
                                 )
                             }
                         }
-                ) {
-                    content(performClose, isSettled) { heroTargetRect = it }
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = detailContentAlpha
+                        }
                 }
-                if (hero.heroPainter != null || hero.imageUrl.isNotBlank()) {
+                Box(modifier = contentModifier) {
+                    val captionTransition = remember(hero.captions, expandProgress) {
+                        hero.captions?.let { CaptionTransition(it) { expandProgress.value } }
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(LocalCaptionTransition provides captionTransition) {
+                        content(performClose, isSettled) { heroTargetRect = it }
+                    }
+                }
+                if (!isFallbackScrollExit && (hero.heroPainter != null || hero.imageUrl.isNotBlank())) {
                     // 复用点击时保存的 Painter 原地占位并飞入，返回时也由它接管，不重新取图、不闪空。
                     HeroFlightPoster(
                         origin = hero,
@@ -480,6 +537,7 @@ fun ContainerTransformStackItem(
                         onImageReady = { heroImageReady = true }
                     )
                 }
+                if (!isFallbackScrollExit) hero.captions?.let { FlyingCaptions(it, hp, flightP) }
             }
             return@BoxWithConstraints
         }

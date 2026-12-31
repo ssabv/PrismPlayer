@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -178,11 +179,13 @@ enum class SettingsCategory(
     DANMAKU("弹幕", Icons.Rounded.ChatBubbleOutline, Color(0xFFEC4899), "弹幕 弹弹play 字号 透明度 速度 区域 滚动 过滤 屏蔽词 弹幕源 API 时间偏移 排版 行数 描边 阴影 彩色 粗体 行间距"),
     AGGREGATION("线路与跨服聚合", Icons.Rounded.Hub, Color(0xFF6366F1), "跨服 聚合 资源版本 选源 策略 分辨率 码率 杜比视界 服务器"),
     CACHE_BACKUP("缓存与备份", Icons.Rounded.Storage, Color(0xFF14B8A6), "缓存 WebP 清理 快照 备份 导入 导出 JSON"),
-    DIAGNOSTICS_LAB("诊断与实验室", Icons.Rounded.BugReport, Color(0xFFEF4444), "诊断 日志 直链 STRM ISO 本地 探测报告 实验室")
+    DIAGNOSTICS_LAB("诊断与实验室", Icons.Rounded.BugReport, Color(0xFFEF4444), "诊断 日志 直链 STRM ISO 本地 探测报告 实验室"),
+    ABOUT("关于棱镜", Icons.Rounded.Info, Color(0xFF3478EF), "关于 更新 版本 升级 国内加速 GitHub 开源 许可")
 }
 
 @Composable
 fun SettingsScreen(
+    onCheckUpdate: (Boolean) -> Unit,
     settings: PrismSettings,
     servers: List<MediaServerConfig>,
     activeEngineType: EngineType,
@@ -274,6 +277,7 @@ fun SettingsScreen(
             SettingsCategory.AGGREGATION -> settings.sourceSelectStrategy.label.replace("优先", "")
             SettingsCategory.CACHE_BACKUP -> "上限 ${settings.imageCacheLimitMb}MB"
             SettingsCategory.DIAGNOSTICS_LAB -> "${logs.size} 条日志"
+            SettingsCategory.ABOUT -> "v${BuildConfig.VERSION_NAME}"
         }
     }
 
@@ -293,8 +297,6 @@ fun SettingsScreen(
             item {
                 Column {
                     Text("设置", color = textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text("棱镜 Prism · v${BuildConfig.VERSION_NAME} (arm64-v8a)", color = textSecondary, fontSize = 12.sp)
                 }
             }
 
@@ -328,7 +330,7 @@ fun SettingsScreen(
                 "个性化" to filteredCategories.filter { it in listOf(SettingsCategory.APPEARANCE, SettingsCategory.MEDIA_BADGES, SettingsCategory.HOME_LIBRARY) },
                 "播放与观影" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_CONTROLS, SettingsCategory.SUBTITLE_AUDIO, SettingsCategory.SKIP_SEGMENTS, SettingsCategory.DANMAKU) },
                 "资源与存储" to filteredCategories.filter { it in listOf(SettingsCategory.AGGREGATION, SettingsCategory.CACHE_BACKUP) },
-                "高级" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_KERNEL, SettingsCategory.DIAGNOSTICS_LAB) }
+                "高级" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_KERNEL, SettingsCategory.DIAGNOSTICS_LAB, SettingsCategory.ABOUT) }
             ).filter { it.second.isNotEmpty() }
 
             groups.forEach { (groupTitle, groupItems) ->
@@ -422,6 +424,7 @@ fun SettingsScreen(
             activeCategory?.let { cat ->
                 SettingsSubPage(
                     category = cat,
+                    onCheckUpdate = onCheckUpdate,
                     settings = settings,
                     servers = servers,
                     activeEngineType = activeEngineType,
@@ -449,6 +452,7 @@ fun SettingsScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsSubPage(
+    onCheckUpdate: (Boolean) -> Unit,
     category: SettingsCategory,
     settings: PrismSettings,
     servers: List<MediaServerConfig>,
@@ -2269,6 +2273,9 @@ private fun SettingsSubPage(
                     }
                 }
 
+                SettingsCategory.ABOUT -> {
+                    item { AboutPrism(onCheckUpdate) }
+                }
                 SettingsCategory.DIAGNOSTICS_LAB -> {
                     item {
                         DiagnosticsLabContent(
@@ -2708,11 +2715,11 @@ private fun <T> SettingDropdownRow(
                 Text(
                     modifier = Modifier.widthIn(max = 128.dp),
                     overflow = TextOverflow.Ellipsis,
-                    text = selectedLabel.substringBefore("（").substringBefore(" —"),
+                    text = selectedLabel,
                     color = textPrimary.copy(alpha = 0.88f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 2
                 )
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,

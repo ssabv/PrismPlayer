@@ -8,6 +8,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -16,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong
 object PlaybackDiskCache {
     private val lock = Any()
     private val sessionGen = AtomicLong(0L)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var simpleCache: SimpleCache? = null
     private var currentMaxMb: Int = -1
     private var databaseProvider: StandaloneDatabaseProvider? = null
@@ -40,6 +45,21 @@ object PlaybackDiskCache {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }.getOrDefault(false)
 
+    fun peekExoCache(maxMb: Int): SimpleCache? {
+        val clampedMb = maxMb.coerceIn(128, 2048)
+        synchronized(lock) {
+            return simpleCache?.takeIf { currentMaxMb == clampedMb }
+        }
+    }
+
+    fun warmExoCacheAsync(context: Context, maxMb: Int) {
+        if (peekExoCache(maxMb) != null) return
+        val appCtx = context.applicationContext
+        ioScope.launch {
+            runCatching { getExoCache(appCtx, maxMb) }
+        }
+    }
+
     fun getExoCache(context: Context, maxMb: Int): SimpleCache {
         val clampedMb = maxMb.coerceIn(128, 2048)
         val appCtx = context.applicationContext
@@ -62,25 +82,45 @@ object PlaybackDiskCache {
         }
     }
 
+    private fun cleanupTrashDirs(cacheDir: File, movedDir: File?) {
+        runCatching { movedDir?.deleteRecursively() }
+        runCatching {
+            cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("prism_media_cache_trash_") }
+                ?.forEach { runCatching { it.deleteRecursively() } }
+        }
+    }
+
     fun clearAll(context: Context) {
         val appCtx = context.applicationContext
+        val movedDir: File?
         synchronized(lock) {
             runCatching { simpleCache?.release() }
             simpleCache = null
             currentMaxMb = -1
-            runCatching { rootCacheDir(appCtx).deleteRecursively() }
+            val root = rootCacheDir(appCtx)
+            movedDir = if (root.exists()) {
+                val trash = File(appCtx.cacheDir, "prism_media_cache_trash_${System.nanoTime()}")
+                if (root.renameTo(trash)) trash else root
+            } else null
         }
+        cleanupTrashDirs(appCtx.cacheDir, movedDir)
     }
 
     fun clearAllIfUnchanged(context: Context, expectedGen: Long) {
         val appCtx = context.applicationContext
+        val movedDir: File?
         synchronized(lock) {
             if (sessionGen.get() != expectedGen) return
             runCatching { simpleCache?.release() }
             simpleCache = null
             currentMaxMb = -1
-            runCatching { rootCacheDir(appCtx).deleteRecursively() }
+            val root = rootCacheDir(appCtx)
+            movedDir = if (root.exists()) {
+                val trash = File(appCtx.cacheDir, "prism_media_cache_trash_${System.nanoTime()}")
+                if (root.renameTo(trash)) trash else root
+            } else null
         }
+        cleanupTrashDirs(appCtx.cacheDir, movedDir)
     }
 
     fun cachedBytesForKey(context: Context, key: String): Long {

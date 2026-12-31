@@ -5,7 +5,13 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
@@ -88,7 +94,8 @@ object BadgePackManager {
     val revision = androidx.compose.runtime.mutableIntStateOf(0)
     private const val PREFS = "prism_badge_packs"
     private const val KEY_CUSTOM_PACKS = "custom_packs_json"
-    const val DEFAULT_PACK_ID = "builtin_prism_text"
+    const val MONO_VECTOR_PACK_ID = "builtin_prism_mono"
+    const val DEFAULT_PACK_ID = MONO_VECTOR_PACK_ID
     const val FROSTED_PACK_ID = "builtin_prism_frosted"
 
     private val ARRAY_KEYS = listOf(
@@ -145,39 +152,16 @@ object BadgePackManager {
             .build()
     }
 
-    /** 棱镜默认：极简黑白/深墨线框矢量质感徽章（精致克制，无大块彩底） */
-    val defaultPack = BadgePack(
-        id = "builtin_prism_text",
-        name = "棱镜默认",
-        description = "棱镜图形标识 · 分辨率、动态范围、音频、片源与封装",
+    /** 极简纯色：100% 原创矢量几何徽章 + 锐利单色排版，无底框、无彩框 */
+    val monoVectorPack = BadgePack(
+        id = MONO_VECTOR_PACK_ID,
+        name = "极简纯色",
+        description = "无彩框锐利矢量字标，浅色纯黑 / 深色纯白，清爽通透",
         isBuiltIn = true,
-        rules = listOf(
-            BadgeRule("dolby vision", label = "Dolby Vision", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("dolby", label = "Dolby Vision", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("dv", label = "Dolby Vision", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("hdr10+", label = "HDR10+", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("hdr10", label = "HDR10", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("hdr", label = "HDR10", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("4k", label = "4K ULTRA HD", bgHex = "#181C26", textHex = "#FFFFFF", borderHex = "#4B5563"),
-            BadgeRule("2160", label = "4K ULTRA HD", bgHex = "#181C26", textHex = "#FFFFFF", borderHex = "#4B5563"),
-            BadgeRule("1080", label = "1080P HD", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("atmos", label = "Dolby Atmos", bgHex = "#11131A", textHex = "#FFFFFF", borderHex = "#3F4656"),
-            BadgeRule("truehd", label = "TrueHD", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("dts-hd", label = "DTS-HD MA", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("dts", label = "DTS", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("eac3", label = "DD+", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("blu-ray", label = "Blu-ray", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("bluray", label = "Blu-ray", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("iso", label = "ISO", bgHex = "#181C26", textHex = "#FFFFFF", borderHex = "#4B5563"),
-            BadgeRule("bd-iso", label = "ISO", bgHex = "#181C26", textHex = "#FFFFFF", borderHex = "#4B5563"),
-            BadgeRule("web-dl", label = "WEB-DL", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("mkv", label = "MKV", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("mp4", label = "MP4", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("av1", label = "AV1", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("hevc", label = "HEVC", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937"),
-            BadgeRule("h264", label = "H.264", bgHex = "#FFFFFF", textHex = "#111827", borderHex = "#1F2937")
-        )
+        rules = emptyList()
     )
+
+    val defaultPack: BadgePack = monoVectorPack
 
     val frostedPack = BadgePack(
         id = FROSTED_PACK_ID,
@@ -188,7 +172,7 @@ object BadgePackManager {
     )
 
     fun builtInPacks(): List<BadgePack> = listOf(
-        defaultPack,
+        monoVectorPack,
         frostedPack
     )
 
@@ -221,7 +205,8 @@ object BadgePackManager {
     }
 
     fun getPackById(context: Context, packId: String): BadgePack {
-        return loadAllPacks(context).firstOrNull { it.id == packId } ?: defaultPack
+        if (packId == "builtin_prism_text") return monoVectorPack
+        return loadAllPacks(context).firstOrNull { it.id == packId } ?: monoVectorPack
     }
 
     /** 拉取远程徽章包 JSON 并打印脱敏诊断日志到 PrismHUD。 */
@@ -805,6 +790,10 @@ fun PrismSpecBadge(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    if (pack.id == BadgePackManager.MONO_VECTOR_PACK_ID) {
+        PrismMonoVectorBadge(tag = tag, modifier = modifier, compact = compact, isDark = isDark)
+        return
+    }
     val isPureGlass = LocalVisualStyle.current == VisualStyle.PURE_GLASS
     val style = remember(tag, pack, isDark, isPureGlass, BadgePackManager.revision.intValue) {
         BadgePackManager.resolveStyle(tag, pack, isDark, isPureGlass)
@@ -884,15 +873,15 @@ fun PrismSpecBadge(
         return
     }
 
-    val shape = RoundedCornerShape(if (compact) 5.dp else 6.dp)
+    val shape = RoundedCornerShape(if (compact) 4.dp else 5.dp)
     Row(
         modifier = modifier
             .clip(shape)
             .background(style.bgColor)
-            .border(0.6.dp, style.borderColor, shape)
+            .border(0.55.dp, style.borderColor, shape)
             .padding(
-                horizontal = if (compact) 6.dp else 8.dp,
-                vertical = if (compact) 2.dp else 3.dp
+                horizontal = if (compact) 5.5.dp else 7.dp,
+                vertical = if (compact) 2.dp else 2.5.dp
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -909,10 +898,247 @@ fun PrismSpecBadge(
         Text(
             text = style.label,
             color = style.textColor,
-            fontSize = if (compact) 9.sp else 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.2.sp,
-            maxLines = 1
+            fontSize = if (compact) 8.8.sp else 9.8.sp,
+            lineHeight = if (compact) 10.sp else 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.15.sp,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+    }
+}
+
+private enum class MonoGlyphKind {
+    NONE,
+    DUAL_D,
+    HDR_HALF,
+    HLG_WAVE,
+    SDR_SLASH,
+    BIT_CHEVRON,
+    OPTICAL_DISC,
+    WEB_GLOBE,
+    ATMOS_ARC,
+    WAVE_BARS,
+    SPEAKER,
+    DTS_BRACKET,
+    CODEC_HEX
+}
+
+/**
+ * 100% 原创矢量极简纯色媒体规格徽章：
+ * 无底框、无边框，浅色纯黑 (#111827) / 深色纯白 (#F3F4F6)，单行紧凑高度与图标垂直像素对齐。
+ */
+@Composable
+private fun PrismMonoVectorBadge(
+    tag: String,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    isDark: Boolean = true
+) {
+    val raw = tag.trim().uppercase(Locale.US)
+    val norm = raw.replace(Regex("[\\s._-]+"), "")
+    val (glyph, label) = when {
+        "8K" in norm || "4320" in norm -> MonoGlyphKind.NONE to "8K"
+        "4K" in norm || "2160" in norm || "UHD" in norm -> MonoGlyphKind.NONE to "4K"
+        "1440" in norm || "2K" in norm -> MonoGlyphKind.NONE to "1440P"
+        "1080" in norm || norm == "FHD" -> MonoGlyphKind.NONE to "FHD"
+        "720" in norm || norm == "HD" -> MonoGlyphKind.NONE to "HD"
+        "480" in norm || norm == "SD" -> MonoGlyphKind.NONE to "SD"
+        "DOLBYVISION" in norm || raw.startsWith("DV") || norm == "DOVI" -> MonoGlyphKind.DUAL_D to "VISION"
+        "HDR10PLUS" in norm || raw.contains("HDR10+") -> MonoGlyphKind.HDR_HALF to "HDR10+"
+        "HDR10" in norm -> MonoGlyphKind.HDR_HALF to "HDR10"
+        norm == "HLG" -> MonoGlyphKind.HLG_WAVE to "HLG"
+        norm == "HDR" -> MonoGlyphKind.HDR_HALF to "HDR"
+        norm == "SDR" -> MonoGlyphKind.SDR_SLASH to "SDR"
+        "12BIT" in norm -> MonoGlyphKind.BIT_CHEVRON to "12bit"
+        "10BIT" in norm -> MonoGlyphKind.BIT_CHEVRON to "10bit"
+        "REMUX" in norm -> MonoGlyphKind.OPTICAL_DISC to "REMUX"
+        "BLURAY" in norm || norm == "BDISO" || norm == "BDMV" -> MonoGlyphKind.OPTICAL_DISC to "Blu-ray"
+        norm == "ISO" -> MonoGlyphKind.OPTICAL_DISC to "ISO"
+        "WEBDL" in norm -> MonoGlyphKind.WEB_GLOBE to "WEB-DL"
+        "WEBRIP" in norm -> MonoGlyphKind.WEB_GLOBE to "WEBRip"
+        "ATMOS" in norm -> MonoGlyphKind.ATMOS_ARC to "ATMOS"
+        "TRUEHD" in norm -> MonoGlyphKind.WAVE_BARS to "TrueHD"
+        "DTSX" in norm || raw.contains("DTS:X") -> MonoGlyphKind.DTS_BRACKET to "DTS:X"
+        "DTSHDMA" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS-HD MA"
+        "DTSHD" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS-HD"
+        "DTS" in norm -> MonoGlyphKind.DTS_BRACKET to "DTS"
+        "DOLBYDIGITALPLUS" in norm || raw.contains("DIGITAL+") || norm == "DDP" || norm == "EAC3" || raw.contains("DD+") ->
+            MonoGlyphKind.DUAL_D to "DD+"
+        "DOLBYDIGITAL" in norm || norm == "DD" || norm == "AC3" -> MonoGlyphKind.DUAL_D to "DD"
+        "FLAC" in norm -> MonoGlyphKind.WAVE_BARS to "FLAC"
+        "OPUS" in norm -> MonoGlyphKind.WAVE_BARS to "OPUS"
+        "AAC" in norm -> MonoGlyphKind.WAVE_BARS to "AAC"
+        "71" == norm || raw.contains("7.1") -> MonoGlyphKind.SPEAKER to "7.1"
+        "51" == norm || raw.contains("5.1") -> MonoGlyphKind.SPEAKER to "5.1"
+        "20" == norm || raw.contains("2.0") || "STEREO" in norm -> MonoGlyphKind.SPEAKER to "2.0"
+        "AV1" in norm -> MonoGlyphKind.CODEC_HEX to "AV1"
+        "HEVC" in norm || "H265" in norm || "X265" in norm -> MonoGlyphKind.CODEC_HEX to "HEVC"
+        "AVC" in norm || "H264" in norm || "X264" in norm -> MonoGlyphKind.CODEC_HEX to "AVC"
+        "VP9" in norm -> MonoGlyphKind.CODEC_HEX to "VP9"
+        else -> MonoGlyphKind.NONE to raw
+    }
+
+    val ink = if (isDark) Color(0xFFF3F4F6) else Color(0xFF111827)
+    val rowHeight = if (compact) 14.5.dp else 17.dp
+    val iconSize = if (compact) 10.5.dp else 12.5.dp
+    val fontSize = if (compact) 9.sp else 10.5.sp
+    val gap = if (compact) 2.5.dp else 3.dp
+
+    Row(
+        modifier = modifier
+            .height(rowHeight)
+            .padding(horizontal = if (compact) 0.5.dp else 1.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (glyph != MonoGlyphKind.NONE) {
+            Canvas(modifier = Modifier.size(iconSize)) {
+                val w = size.width
+                val h = size.height
+                val sw = (w * 0.115f).coerceAtLeast(1.1f)
+                val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                when (glyph) {
+                    MonoGlyphKind.DUAL_D -> {
+                        val boxW = w * 0.42f
+                        val boxH = h * 0.72f
+                        val topY = h * 0.14f
+                        val leftPath = Path().apply {
+                            moveTo(w * 0.06f, topY)
+                            lineTo(w * 0.06f + boxW * 0.45f, topY)
+                            cubicTo(w * 0.06f + boxW, topY, w * 0.06f + boxW, topY + boxH, w * 0.06f + boxW * 0.45f, topY + boxH)
+                            lineTo(w * 0.06f, topY + boxH)
+                            close()
+                        }
+                        val rightPath = Path().apply {
+                            moveTo(w * 0.94f, topY)
+                            lineTo(w * 0.94f - boxW * 0.45f, topY)
+                            cubicTo(w * 0.94f - boxW, topY, w * 0.94f - boxW, topY + boxH, w * 0.94f - boxW * 0.45f, topY + boxH)
+                            lineTo(w * 0.94f, topY + boxH)
+                            close()
+                        }
+                        drawPath(leftPath, ink)
+                        drawPath(rightPath, ink)
+                    }
+                    MonoGlyphKind.HDR_HALF -> {
+                        val r = w * 0.39f
+                        drawCircle(ink, radius = r, style = stroke)
+                        drawArc(
+                            color = ink,
+                            startAngle = 90f,
+                            sweepAngle = 180f,
+                            useCenter = true,
+                            topLeft = Offset(w * 0.5f - r, h * 0.5f - r),
+                            size = Size(r * 2f, r * 2f)
+                        )
+                    }
+                    MonoGlyphKind.HLG_WAVE -> {
+                        val wave = Path().apply {
+                            moveTo(w * 0.08f, h * 0.62f)
+                            cubicTo(w * 0.30f, h * 0.12f, w * 0.48f, h * 0.92f, w * 0.72f, h * 0.42f)
+                            lineTo(w * 0.92f, h * 0.28f)
+                        }
+                        drawPath(wave, ink, style = stroke)
+                    }
+                    MonoGlyphKind.SDR_SLASH -> {
+                        drawCircle(ink, radius = w * 0.39f, style = stroke)
+                        drawLine(ink, Offset(w * 0.22f, h * 0.78f), Offset(w * 0.78f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+                    }
+                    MonoGlyphKind.BIT_CHEVRON -> {
+                        val p = Path().apply {
+                            moveTo(w * 0.18f, h * 0.70f)
+                            lineTo(w * 0.50f, h * 0.26f)
+                            lineTo(w * 0.82f, h * 0.70f)
+                        }
+                        drawPath(p, ink, style = stroke)
+                    }
+                    MonoGlyphKind.OPTICAL_DISC -> {
+                        drawCircle(ink, radius = w * 0.40f, style = stroke)
+                        drawCircle(ink, radius = w * 0.12f)
+                        drawArc(
+                            color = ink,
+                            startAngle = -55f,
+                            sweepAngle = 55f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.26f, h * 0.26f),
+                            size = Size(w * 0.48f, h * 0.48f),
+                            style = Stroke(width = sw * 0.8f, cap = StrokeCap.Round)
+                        )
+                    }
+                    MonoGlyphKind.WEB_GLOBE -> {
+                        drawCircle(ink, radius = w * 0.40f, style = stroke)
+                        drawLine(ink, Offset(w * 0.10f, h * 0.50f), Offset(w * 0.90f, h * 0.50f), strokeWidth = sw * 0.85f)
+                        drawOval(ink, Offset(w * 0.32f, h * 0.10f), Size(w * 0.36f, h * 0.80f), style = Stroke(width = sw * 0.85f))
+                    }
+                    MonoGlyphKind.ATMOS_ARC -> {
+                        drawArc(
+                            color = ink,
+                            startAngle = 200f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.10f, h * 0.10f),
+                            size = Size(w * 0.80f, h * 0.62f),
+                            style = stroke
+                        )
+                        val bars = floatArrayOf(0.32f, 0.64f, 0.44f, 0.64f, 0.32f)
+                        bars.forEachIndexed { idx, frac ->
+                            val x = w * (0.20f + idx * 0.15f)
+                            drawLine(ink, Offset(x, h * (0.86f - frac * 0.55f)), Offset(x, h * 0.86f), strokeWidth = sw * 0.95f, cap = StrokeCap.Round)
+                        }
+                    }
+                    MonoGlyphKind.WAVE_BARS -> {
+                        val bars = floatArrayOf(0.34f, 0.72f, 1.0f, 0.62f, 0.30f)
+                        bars.forEachIndexed { idx, frac ->
+                            val x = w * (0.14f + idx * 0.18f)
+                            val half = h * 0.39f * frac
+                            drawLine(ink, Offset(x, h * 0.5f - half), Offset(x, h * 0.5f + half), strokeWidth = sw, cap = StrokeCap.Round)
+                        }
+                    }
+                    MonoGlyphKind.SPEAKER -> {
+                        val body = Path().apply {
+                            moveTo(w * 0.10f, h * 0.36f)
+                            lineTo(w * 0.30f, h * 0.36f)
+                            lineTo(w * 0.54f, h * 0.18f)
+                            lineTo(w * 0.54f, h * 0.82f)
+                            lineTo(w * 0.30f, h * 0.64f)
+                            lineTo(w * 0.10f, h * 0.64f)
+                            close()
+                        }
+                        drawPath(body, ink)
+                        drawArc(ink, -45f, 90f, false, Offset(w * 0.46f, h * 0.30f), Size(w * 0.30f, h * 0.40f), style = Stroke(sw * 0.9f, cap = StrokeCap.Round))
+                        drawArc(ink, -48f, 96f, false, Offset(w * 0.42f, h * 0.16f), Size(w * 0.50f, h * 0.68f), style = Stroke(sw * 0.9f, cap = StrokeCap.Round))
+                    }
+                    MonoGlyphKind.DTS_BRACKET -> {
+                        drawLine(ink, Offset(w * 0.22f, h * 0.20f), Offset(w * 0.22f, h * 0.80f), strokeWidth = sw * 1.1f, cap = StrokeCap.Round)
+                        drawArc(ink, -75f, 150f, false, Offset(w * 0.16f, h * 0.18f), Size(w * 0.66f, h * 0.64f), style = stroke)
+                        drawCircle(ink, radius = w * 0.11f, center = Offset(w * 0.47f, h * 0.50f))
+                    }
+                    MonoGlyphKind.CODEC_HEX -> {
+                        val hex = Path().apply {
+                            moveTo(w * 0.50f, h * 0.10f)
+                            lineTo(w * 0.86f, h * 0.30f)
+                            lineTo(w * 0.86f, h * 0.70f)
+                            lineTo(w * 0.50f, h * 0.90f)
+                            lineTo(w * 0.14f, h * 0.70f)
+                            lineTo(w * 0.14f, h * 0.30f)
+                            close()
+                        }
+                        drawPath(hex, ink, style = stroke)
+                        drawCircle(ink, radius = w * 0.14f, center = Offset(w * 0.50f, h * 0.50f))
+                    }
+                    MonoGlyphKind.NONE -> Unit
+                }
+            }
+            Spacer(Modifier.width(gap))
+        }
+        Text(
+            text = label,
+            color = ink,
+            fontSize = fontSize,
+            lineHeight = fontSize,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = if (glyph == MonoGlyphKind.NONE) 0.4.sp else 0.15.sp,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
         )
     }
 }

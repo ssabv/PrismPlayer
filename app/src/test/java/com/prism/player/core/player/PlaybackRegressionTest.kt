@@ -5,6 +5,38 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackRegressionTest {
+    @Test fun launchKeepsRestoredHomeAndOnlyLoadsMissingContent() {
+        assertTrue(HeroBatchRefreshLogic.needsInitialLoad(false, false))
+        assertTrue(!HeroBatchRefreshLogic.needsInitialLoad(true, true))
+        assertTrue(!HeroBatchRefreshLogic.needsInitialLoad(true, false))
+        assertTrue(!HeroBatchRefreshLogic.needsInitialLoad(false, true))
+        assertEquals(600_000L, HeroBatchRefreshLogic.DEFAULT_AUTO_REFRESH_INTERVAL_MS)
+    }
+
+    @Test fun heroTransitionsNeverBlendBodyTextOrExposeEmptyCaptionHandoff() {
+        for (step in 0..1000) {
+            val p = step / 1000f
+            if (HeroTransitionMath.detailHeroAlpha(p) > 0f) assertEquals(1f, HeroTransitionMath.homeCover(p), .0001f)
+            if (HeroTransitionMath.captionReveal(p) > 0f) assertEquals(1f, HeroTransitionMath.captionArrival(p), .0001f)
+            assertEquals(HeroTransitionMath.pagerTextAlpha(p), HeroTransitionMath.pagerTextAlpha(-p), .0001f)
+        }
+        assertEquals(1f, HeroTransitionMath.pagerTextAlpha(0f), .0001f)
+        assertEquals(0f, HeroTransitionMath.pagerTextAlpha(.5f), .0001f)
+    }
+
+    @org.junit.Test fun heroCaptionHandoffIsReversibleAndBounded() {
+        val steps = (0..100).map { it / 100f }
+        val title = steps.map(HeroTransitionMath::captionReveal)
+        val text = steps.map(HeroTransitionMath::detailTextReveal)
+        val summary = steps.map(HeroTransitionMath::secondaryFade)
+        for (values in listOf(title, text, summary.reversed())) {
+            org.junit.Assert.assertTrue(values.first() == 0f && values.last() == 1f)
+            org.junit.Assert.assertTrue(values.zipWithNext().all { (a, b) -> b >= a && b - a < .08f })
+        }
+        org.junit.Assert.assertTrue(title[72] == 0f && title[96] > .999f)
+        org.junit.Assert.assertTrue(steps.indices.none { text[it] > 0f && summary[it] > 0f })
+    }
+
     @Test fun portableBackupExcludesConnectionAndIdentityData() {
         val keys = com.prism.player.core.settings.PortableSettings.keys
         assertTrue(keys.containsAll(listOf("themeMode", "dolbyOutputPolicy", "mpvPreferHdrBase")))
@@ -242,5 +274,113 @@ class PlaybackRegressionTest {
             "102",
             DoubanPublicLogic.selectBestCandidate(titleCandidates, "庆余年", 2019, preferTv = true)?.id
         )
+    }
+
+    @Test fun heroTransitionZoomAndVerticalShiftAreSmoothAndReversible() {
+        val zoom0 = HeroTransitionMath.posterZoomScale(0f)
+        val zoomMid = HeroTransitionMath.posterZoomScale(0.5f)
+        val zoom1 = HeroTransitionMath.posterZoomScale(1f)
+        assertEquals(1.0f, zoom0, 0.0001f)
+        assertTrue(zoomMid > zoom0 && zoom1 > zoomMid)
+        assertEquals(HeroTransitionMath.SETTLED_POSTER_ZOOM, zoom1, 0.0001f)
+        assertEquals(1.0f, HeroTransitionMath.posterZoomScale(-0.5f), 0.0001f)
+        assertEquals(HeroTransitionMath.SETTLED_POSTER_ZOOM, HeroTransitionMath.posterZoomScale(1.5f), 0.0001f)
+
+        assertEquals(0f, HeroTransitionMath.posterVerticalShiftFraction(0f, heroTopAligned = true), 0.0001f)
+        assertEquals(HeroTransitionMath.SETTLED_PORTRAIT_SHIFT_FRACTION, HeroTransitionMath.posterVerticalShiftFraction(1f, heroTopAligned = true), 0.0001f)
+        assertEquals(HeroTransitionMath.SETTLED_WIDE_SHIFT_FRACTION, HeroTransitionMath.posterVerticalShiftFraction(1f, heroTopAligned = false), 0.0001f)
+        assertEquals(0f, HeroTransitionMath.posterVerticalShiftFraction(-0.5f, heroTopAligned = true), 0.0001f)
+        assertEquals(HeroTransitionMath.SETTLED_WIDE_SHIFT_FRACTION, HeroTransitionMath.posterVerticalShiftFraction(1.5f, heroTopAligned = false), 0.0001f)
+
+        // Zero dead gap between homeCover finishing and detailHeroAlpha beginning
+        assertEquals(1.0f, HeroTransitionMath.homeCover(0.22f), 0.0001f)
+        assertEquals(0.0f, HeroTransitionMath.detailHeroAlpha(0.22f), 0.0001f)
+        assertEquals(0.5f, HeroTransitionMath.detailHeroAlpha(0.34f), 0.0001f)
+        assertEquals(1.0f, HeroTransitionMath.detailHeroAlpha(0.46f), 0.0001f)
+
+        // Flight finishes at 0.70f; Detail real captions stay hidden until flight lands and fade in by 0.74f
+        assertEquals(1.0f, HeroTransitionMath.flightFraction(0.70f), 0.0001f)
+        assertEquals(0.0f, HeroTransitionMath.captionArrival(0.70f), 0.0001f)
+        assertEquals(1.0f, HeroTransitionMath.captionArrival(0.74f), 0.0001f)
+        assertEquals(0.0f, HeroTransitionMath.captionReveal(0.74f), 0.0001f)
+    }
+
+    @Test fun heroCaptionArrivalStaysHiddenDuringFlightAndFadesOnLanding() {
+        for (step in 0..700) {
+            val hp = step / 1000f
+            assertEquals(0f, HeroTransitionMath.captionArrival(hp), 0.0001f)
+        }
+        assertEquals(1f, HeroTransitionMath.captionArrival(0.74f), 0.0001f)
+    }
+
+    @Test fun heroCloseCurvesFadeSmoothlyWithoutHomeBodyOverlap() {
+        val steps = (0..100).map { it / 100f }
+        val detailClose = steps.map(HeroTransitionMath::detailCloseAlpha)
+        val homeClose = steps.map(HeroTransitionMath::homeCloseCover)
+        assertEquals(0f, detailClose.first(), 0.0001f)
+        assertEquals(1f, detailClose.last(), 0.0001f)
+        assertEquals(0f, homeClose.first(), 0.0001f)
+        assertEquals(1f, homeClose.last(), 0.0001f)
+        assertTrue(detailClose.zipWithNext().all { (a, b) -> b >= a })
+        assertTrue(homeClose.zipWithNext().all { (a, b) -> b >= a })
+        for (i in steps.indices) {
+            if (detailClose[i] > 0f) {
+                assertEquals(1f, homeClose[i], 0.0001f)
+            }
+        }
+    }
+
+    @Test fun diskPrefetchWaitsForFirstFrameAndBufferWhenPlaying() {
+        assertTrue(!DiskPrefetchLogic.shouldStartBackgroundPrefetch(false, false, false, 0L))
+        assertTrue(!DiskPrefetchLogic.shouldStartBackgroundPrefetch(true, false, true, 10_000L))
+        assertTrue(!DiskPrefetchLogic.shouldStartBackgroundPrefetch(false, true, false, 10_000L))
+        assertTrue(!DiskPrefetchLogic.shouldStartBackgroundPrefetch(true, true, false, 3_999L))
+        assertTrue(DiskPrefetchLogic.shouldStartBackgroundPrefetch(true, true, false, 4_000L))
+        assertTrue(DiskPrefetchLogic.shouldStartBackgroundPrefetch(false, true, true, 0L))
+    }
+
+    @Test fun heroPrefetchOrdersNearestNeighborsFirst() {
+        assertEquals(emptyList<Int>(), HeroPrefetchLogic.orderedPrefetchIndices(0, 0))
+        assertEquals(emptyList<Int>(), HeroPrefetchLogic.orderedPrefetchIndices(0, 1))
+        assertEquals(listOf(1, 4, 2, 3), HeroPrefetchLogic.orderedPrefetchIndices(0, 5, maxPrefetch = 12))
+        assertEquals(listOf(3, 1, 4, 0), HeroPrefetchLogic.orderedPrefetchIndices(2, 5, maxPrefetch = 12))
+        assertEquals(listOf(1, 5, 2), HeroPrefetchLogic.orderedPrefetchIndices(0, 6, maxPrefetch = 3))
+    }
+
+    @Test fun imageIntegrityRejectsTruncatedJpegPngAndWebp() {
+        val completeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val truncatedJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0x03, 0x04)
+        assertTrue(ImageIntegrityLogic.isCompleteImageBytes(completeJpeg, "image/jpeg", 6L))
+        assertTrue(!ImageIntegrityLogic.isCompleteImageBytes(truncatedJpeg, "image/jpeg", -1L))
+        assertTrue(!ImageIntegrityLogic.isCompleteImageBytes(completeJpeg, "image/jpeg", 10L))
+
+        val completePng = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x00,
+            0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
+        )
+        val truncatedPng = completePng.copyOfRange(0, 12)
+        assertTrue(ImageIntegrityLogic.isCompleteImageBytes(completePng, "image/png", completePng.size.toLong()))
+        assertTrue(!ImageIntegrityLogic.isCompleteImageBytes(truncatedPng, "image/png", -1L))
+
+        val completeWebp = byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            0x0C, 0x00, 0x00, 0x00,
+            'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte(),
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val truncatedWebp = completeWebp.copyOfRange(0, 14)
+        assertTrue(ImageIntegrityLogic.isCompleteImageBytes(completeWebp, "image/webp", -1L))
+        assertTrue(!ImageIntegrityLogic.isCompleteImageBytes(truncatedWebp, "image/webp", -1L))
+        assertTrue(!ImageIntegrityLogic.isCompleteImageBytes(byteArrayOf(), "image/jpeg", -1L))
+    }
+
+    @Test fun serverPingSummaryCountsOnlyReachableServers() {
+        val pings = listOf(48L, 120L, ServerPingSummaryLogic.PING_UNTESTED, ServerPingSummaryLogic.PING_UNREACHABLE)
+        assertEquals(2 to 4, ServerPingSummaryLogic.summarize(pings))
+        assertEquals(0 to 0, ServerPingSummaryLogic.summarize(emptyList()))
+        assertTrue(ServerPingSummaryLogic.isReachable(0L))
+        assertTrue(!ServerPingSummaryLogic.isReachable(-1L))
+        assertTrue(!ServerPingSummaryLogic.isReachable(-2L))
     }
 }

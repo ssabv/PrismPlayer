@@ -49,7 +49,7 @@ object ImageCacheHelper {
     }
 
     fun cacheKey(itemId: String, imageType: String, imageTag: String?, sizeTier: String): String {
-        return "v2_${itemId}_${imageType}_${imageTag?.takeIf { it.isNotBlank() } ?: "0"}_$sizeTier"
+        return "v3_${itemId}_${imageType}_${imageTag?.takeIf { it.isNotBlank() } ?: "0"}_$sizeTier"
     }
 
     fun buildCachedImageRequest(

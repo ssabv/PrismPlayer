@@ -40,7 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prism.player.core.player.EngineLogLine
-import com.prism.player.ui.theme.PrismColors
+import androidx.compose.material3.MaterialTheme
 
 @Composable
 fun LogConsoleCard(
@@ -50,32 +50,33 @@ fun LogConsoleCard(
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = MaterialTheme.colorScheme
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF070A12))
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .background(palette.surface)
+            .border(0.75.dp, palette.onSurface.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.White.copy(alpha = 0.04f))
+                .background(palette.onSurface.copy(alpha = 0.04f))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = title, modifier = Modifier.weight(1f), color = palette.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.clickable(onClick = onCopyAll), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.ContentCopy, "复制全部", tint = PrismColors.AccentBlue, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Rounded.ContentCopy, "复制全部", tint = palette.primary, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(3.dp))
-                    Text("复制全部", color = PrismColors.AccentBlue, fontSize = 11.sp)
+                    Text("复制全部", color = palette.primary, fontSize = 11.sp)
                 }
                 Row(modifier = Modifier.clickable(onClick = onClear), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.DeleteOutline, "清空", tint = PrismColors.TextSecondary, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Rounded.DeleteOutline, "清空", tint = palette.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(2.dp))
-                    Text("清空", color = PrismColors.TextSecondary, fontSize = 11.sp)
+                    Text("清空", color = palette.onSurfaceVariant, fontSize = 11.sp)
                 }
             }
         }
@@ -92,7 +93,7 @@ fun LogConsoleCard(
                 .padding(10.dp)
         ) {
             SelectionContainer {
-                Text(text = text, color = Color(0xFFCBD5E1), fontSize = 10.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace)
+                Text(text = text, color = palette.onSurface, fontSize = 12.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
             }
         }
     }

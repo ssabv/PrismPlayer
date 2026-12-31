@@ -153,6 +153,7 @@ class MpvPlaybackEngine : PlaybackEngine {
     private var activeDvP5ToneMap: Boolean = false
     @Volatile
     private var activeDiskCacheEnabled: Boolean = false
+    private var diskReadaheadBoostJob: Job? = null
     @Volatile private var preferBaseForOpen = false
     @Volatile private var baseFilterActive = false
     @Volatile private var videoDvProfile: Int? = null
@@ -1110,6 +1111,8 @@ class MpvPlaybackEngine : PlaybackEngine {
         val ctx = appContext ?: return
         val instance = mpv ?: return
         val mySeq = openSeq.incrementAndGet()
+        diskReadaheadBoostJob?.cancel()
+        diskReadaheadBoostJob = null
         activeUrlSession?.cancel()
         activeUrlSession = null
         pendingHttpAuthErrorCode = null
@@ -1301,11 +1304,11 @@ class MpvPlaybackEngine : PlaybackEngine {
                         instance.setPropertyString("demuxer-cache-dir", PlaybackDiskCache.mpvCacheDir(ctxForCache).absolutePath)
                         instance.setPropertyString("demuxer-max-bytes", "${diskMb}MiB")
                         instance.setPropertyString("demuxer-max-back-bytes", "${backMb}MiB")
-                        // Allow continuous disk prefetching even when paused (bounded by demuxer-max-bytes)
-                        instance.setPropertyString("cache-secs", "3600")
-                        instance.setPropertyString("demuxer-readahead-secs", "3600")
+                        // 起播阶段先保持轻量预读加速首帧，首帧出画后再放开至 3600s 持续磁盘预读
+                        instance.setPropertyString("cache-secs", "${DiskPrefetchLogic.MPV_STARTUP_READAHEAD_SECS}")
+                        instance.setPropertyString("demuxer-readahead-secs", "${DiskPrefetchLogic.MPV_STARTUP_READAHEAD_SECS}")
                     }
-                    addLog("info", "cache", "MPV 已启用磁盘预读缓存: ${diskMb}MiB（暂停持续预读）")
+                    addLog("info", "cache", "MPV 已启用磁盘预读缓存: ${diskMb}MiB（首帧后放开持续预读）")
                 } else {
                     activeDiskCacheEnabled = false
                     runCatching {
@@ -1342,6 +1345,22 @@ class MpvPlaybackEngine : PlaybackEngine {
                 runCatching { instance.setPropertyBoolean("mute", false) }
                 instance.command(arrayOf("loadfile", targetUri, "replace"))
                 instance.setPropertyBoolean("pause", startPaused)
+                if (useDiskCache && ctxForCache != null) {
+                    diskReadaheadBoostJob?.cancel()
+                    diskReadaheadBoostJob = scope.launch {
+                        while (isActive && openSeq.get() == mySeq) {
+                            if (_state.value.firstFrameRendered || (startPaused && fileLoadedForCurrentOpen)) break
+                            delay(150L)
+                        }
+                        if (!isActive || openSeq.get() != mySeq) return@launch
+                        delay(800L)
+                        if (!isActive || openSeq.get() != mySeq || !activeDiskCacheEnabled) return@launch
+                        runCatching {
+                            instance.setPropertyString("cache-secs", "${DiskPrefetchLogic.MPV_DISK_CACHE_READAHEAD_SECS}")
+                            instance.setPropertyString("demuxer-readahead-secs", "${DiskPrefetchLogic.MPV_DISK_CACHE_READAHEAD_SECS}")
+                        }
+                    }
+                }
             }.onFailure { err ->
                 if (openSeq.get() != mySeq) return@onFailure
                 addLog("error", "mpv-open", "打开片源失败: ${err.message}")
@@ -1397,6 +1416,8 @@ class MpvPlaybackEngine : PlaybackEngine {
 
     override fun stop() {
         openSeq.incrementAndGet()
+        diskReadaheadBoostJob?.cancel()
+        diskReadaheadBoostJob = null
         activeUrlSession?.cancel()
         activeUrlSession = null
         pendingHttpAuthErrorCode = null
@@ -2232,6 +2253,8 @@ class MpvPlaybackEngine : PlaybackEngine {
     @Synchronized
     override fun release() {
         openSeq.incrementAndGet()
+        diskReadaheadBoostJob?.cancel()
+        diskReadaheadBoostJob = null
         activeUrlSession?.cancel()
         activeUrlSession = null
         pendingRestore = null

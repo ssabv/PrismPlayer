@@ -59,13 +59,14 @@ class MediaServerStore(context: Context) {
     val client = MediaServerClient()
     private var activePlaySessionId: String? = null
     private var activeSessionItemKey: String? = null
-    private var hasRefreshedHeroThisProcess: Boolean = false
+    private val _homePullRefreshing = MutableStateFlow(false)
+    val homePullRefreshing = _homePullRefreshing.asStateFlow()
 
     val servers: StateFlow<List<MediaServerConfig>> = repo.servers
     val activeServer: StateFlow<MediaServerConfig?> =
         combine(repo.servers, repo.activeServerId) { list, id ->
             list.firstOrNull { it.id == id } ?: list.firstOrNull()
-        }.stateIn(scope, SharingStarted.Eagerly, repo.servers.value.firstOrNull())
+        }.stateIn(scope, SharingStarted.Eagerly, repo.servers.value.firstOrNull { it.id == repo.activeServerId.value } ?: repo.servers.value.firstOrNull())
 
     private val _views = MutableStateFlow<List<MediaLibraryView>>(emptyList())
     val views: StateFlow<List<MediaLibraryView>> = _views.asStateFlow()
@@ -158,19 +159,23 @@ class MediaServerStore(context: Context) {
     private var browseJob: Job? = null
 
     init {
-        // SWR instant open: hydrate active server snapshot BEFORE network finishes!
-        activeServer.value?.let { srv ->
-            HomeSnapshotCache.load(appContext, srv.id)?.let { snap ->
-                _heroItems.value = snap.heroItems
-                if (snap.heroItems.isNotEmpty()) {
-                    _heroLastRefreshElapsedMs.value = android.os.SystemClock.elapsedRealtime()
-                }
-                _resumeItems.value = snap.resumeItems
-                _libraryShelves.value = snap.libraryShelves
+        // A restored home is already usable. Do not immediately replace it on launch.
+        val server = activeServer.value
+        if (server != null) {
+            val snapshot = HomeSnapshotCache.load(appContext, server.id)
+            if (snapshot == null || com.prism.player.core.player.HeroBatchRefreshLogic.needsInitialLoad(
+                    snapshot.heroItems.isNotEmpty(), snapshot.libraryShelves.isNotEmpty()
+                )) {
+                _resumeItems.value = snapshot?.resumeItems.orEmpty()
+                refreshActiveServer()
+            } else {
+                _heroItems.value = snapshot.heroItems
+                _resumeItems.value = snapshot.resumeItems
+                _libraryShelves.value = snapshot.libraryShelves
+                _views.value = snapshot.libraryShelves.map { it.view }
+                _heroLastRefreshElapsedMs.value = android.os.SystemClock.elapsedRealtime()
             }
         }
-        refreshAllPings()
-        refreshActiveServer()
     }
 
     fun selectServer(serverId: String) {
@@ -181,8 +186,7 @@ class MediaServerStore(context: Context) {
         val snap = HomeSnapshotCache.load(appContext, serverId)
         _nextUpItems.value = emptyList()
         _heroItems.value = snap?.heroItems.orEmpty()
-        hasRefreshedHeroThisProcess = false
-        _heroLastRefreshElapsedMs.value = 0L
+        _heroLastRefreshElapsedMs.value = if (_heroItems.value.isEmpty()) 0L else android.os.SystemClock.elapsedRealtime()
         _resumeItems.value = snap?.resumeItems.orEmpty()
         _libraryShelves.value = snap?.libraryShelves.orEmpty()
         refreshActiveServer()
@@ -284,19 +288,19 @@ class MediaServerStore(context: Context) {
     suspend fun refreshAllPingsWithSummary(): Pair<Int, Int> {
         val list = repo.servers.value
         if (list.isEmpty()) return 0 to 0
-        val results = kotlinx.coroutines.coroutineScope {
+        val pings = kotlinx.coroutines.coroutineScope {
             list.map { s ->
                 async {
-                    val ok = runCatching { client.pingAndStats(s) }.onSuccess { updated ->
-                        if (repo.servers.value.firstOrNull { it.id == s.id } == s) {
-                            repo.upsert(updated, setActive = false)
-                        }
-                    }.isSuccess
-                    ok
+                    val updated = runCatching { client.pingAndStats(s) }.getOrNull()
+                    val finalServer = updated ?: s.copy(lastPingMs = com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE)
+                    if (repo.servers.value.firstOrNull { it.id == s.id } == s) {
+                        repo.upsert(finalServer, setActive = false)
+                    }
+                    finalServer.lastPingMs
                 }
             }.awaitAll()
         }
-        return results.count { it } to list.size
+        return com.prism.player.core.player.ServerPingSummaryLogic.summarize(pings)
     }
 
     fun refreshAllPings() {
@@ -313,6 +317,8 @@ class MediaServerStore(context: Context) {
             _heroItems.value = emptyList()
             return
         }
+        if (forceRefreshHero && _homePullRefreshing.value) return
+        if (forceRefreshHero) _homePullRefreshing.value = true
         scope.launch {
             _isLoading.value = true
             runCatching {
@@ -320,13 +326,8 @@ class MediaServerStore(context: Context) {
                 if (repo.activeServerId.value != server.id) return@runCatching
                 if (repo.servers.value.firstOrNull { it.id == server.id } == server) repo.upsert(updated, setActive = false)
                 val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                val savedDayKey = HomeSnapshotCache.loadSavedDayKey(appContext, updated.id)
-                val nowElapsed = android.os.SystemClock.elapsedRealtime()
-                val heroExpired = _heroLastRefreshElapsedMs.value > 0L &&
-                    (nowElapsed - _heroLastRefreshElapsedMs.value) >=
-                        com.prism.player.core.player.HeroBatchRefreshLogic.DEFAULT_AUTO_REFRESH_INTERVAL_MS
-                // 冷启动首次进入、下拉刷新、跨日、满 10 分钟或空池时都自动换一批 Hero 轮播图
-                val shouldRefreshHeroPool = forceRefreshHero || !hasRefreshedHeroThisProcess || heroExpired || savedDayKey != todayKey || _heroItems.value.isEmpty()
+                // Timed rotation belongs to refreshHeroBatchSilently, never to foreground sync.
+                val shouldRefreshHeroPool = forceRefreshHero || _heroItems.value.isEmpty()
 
                 val fetchedViews = client.fetchViews(updated)
                 val rawResume = client.fetchResumeItems(updated)
@@ -337,7 +338,6 @@ class MediaServerStore(context: Context) {
                     localTouchMs = loadLocalTouchesForServer(updated.id)
                 )
                 val newHero = if (shouldRefreshHeroPool) {
-                    hasRefreshedHeroThisProcess = true
                     val seed = System.nanoTime() xor updated.id.hashCode().toLong()
                     val prevIds = _heroItems.value.map { it.id }.toSet()
                     client.fetchHeroRecommendationPool(updated, shuffleSeed = seed, excludeIds = prevIds)
@@ -371,6 +371,8 @@ class MediaServerStore(context: Context) {
                 _statusMessage.value = "刷新失败: ${it.message}"
             }
             _isLoading.value = false
+        }.invokeOnCompletion {
+            if (forceRefreshHero) _homePullRefreshing.value = false
         }
     }
 
@@ -1571,11 +1573,19 @@ class MediaServerStore(context: Context) {
     /**
      * App 回到前台时自动从服务器拉取最新的已观看/收藏/续播状态（12 秒节流防抖）。
      */
+    private var firstForeground = true
+
     fun syncActiveServerOnForeground() {
+        if (firstForeground) {
+            firstForeground = false
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - lastForegroundSyncMs < 12_000L) return
         lastForegroundSyncMs = now
-        refreshActiveServer(forceRefreshHero = false)
+        activeServer.value?.let { active ->
+            if (!_isLoading.value) scope.launch { refreshResumeAndNextUpForServer(active) }
+        }
         val topEntry = _detailEntries.value.lastOrNull() ?: return
         val server = repo.servers.value.firstOrNull { it.id == topEntry.item.serverId }
             ?: activeServer.value ?: return

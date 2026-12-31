@@ -196,7 +196,7 @@ class MediaServerClient {
                 }
             }
         }
-        server.copy(lastPingMs = -1L)
+        server.copy(lastPingMs = com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE)
     }
 
     suspend fun pingAndStats(original: MediaServerConfig): MediaServerConfig = withContext(Dispatchers.IO) {
@@ -1111,24 +1111,24 @@ class MediaServerClient {
             }.sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
         }
 
-    suspend fun search(server: MediaServerConfig, query: String): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun search(server: MediaServerConfig, query: String, strict: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         if (server.protocol == ServerProtocol.FEINIU) {
-            return@withContext feiniuClient.search(server, query)
+            return@withContext feiniuClient.search(server, query, strict)
         }
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = "${server.effectiveBaseUrl()}/Users/${server.userId}/Items?SearchTerm=$encoded&Recursive=true" +
             "&IncludeItemTypes=Movie,Series,Episode&Limit=30&EnableUserData=true&Fields=Overview,Genres,OfficialRating,ImageTags,CommunityRating,ProductionYear,RecursiveItemCount,ProviderIds,UserData"
-        fetchItemList(server, url).distinctBy { it.id }
+        fetchItemList(server, url, strict).distinctBy { it.id }
     }
 
     suspend fun searchActors(server: MediaServerConfig, query: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val term = URLEncoder.encode(query.trim(), "UTF-8")
-        fetchItemList(server, "${server.effectiveBaseUrl()}/Persons?UserId=${server.userId}&SearchTerm=$term&PersonTypes=Actor&Limit=25")
+        fetchItemList(server, "${server.effectiveBaseUrl()}/Persons?UserId=${server.userId}&SearchTerm=$term&PersonTypes=Actor&Limit=25", strict = true)
     }
 
     suspend fun filmography(server: MediaServerConfig, personId: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val id = URLEncoder.encode(personId, "UTF-8")
-        fetchItemList(server, "${server.effectiveBaseUrl()}/Users/${server.userId}/Items?PersonIds=$id&Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&Limit=100")
+        fetchItemList(server, "${server.effectiveBaseUrl()}/Users/${server.userId}/Items?PersonIds=$id&Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&Limit=100", strict = true)
     }
 
 

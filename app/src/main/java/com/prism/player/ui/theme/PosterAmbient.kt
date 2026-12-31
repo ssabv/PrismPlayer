@@ -157,9 +157,9 @@ internal fun tuneAmbientPalette(
         else -> if (isDark) 0.28f else 0.24f
     }
     val canvasNeutralMix = when (options.mode) {
-        0 -> if (isDark) 0.80f else 0.78f
+        0 -> if (isDark) 0.80f else 0.72f
         2 -> if (isDark) 0.34f else 0.28f
-        else -> if (isDark) 0.58f else 0.54f
+        else -> if (isDark) 0.58f else 0.48f
     }
     fun tuneGlow(color: Color): Color {
         val vivid = lerp(scaleSat(color, satK), pureNeutral, glowNeutralMix)
@@ -365,50 +365,48 @@ internal val LocalGlobalAmbientPalette = androidx.compose.runtime.compositionLoc
  * 首页轮播、飞行转场与资源详情页共用的头图羽化 / 顶底轻雾参数，确保首页与详情视觉程度完全统一。
  */
 object HeroFeatherSpec {
-    val TOP_SCRIM_HEIGHT = 48.dp
+    val TOP_SCRIM_HEIGHT = 40.dp
 
     const val HOME_PORTRAIT_START = 0.68f
-    const val HOME_PORTRAIT_MID = 0.81f
-    const val HOME_PORTRAIT_LOW = 0.92f
-    const val HOME_PORTRAIT_TAIL = 0.98f
+    const val HOME_WIDE_START = 0.66f
+    const val DETAIL_START = 0.70f
+    const val FEATHER_ZERO_END = 0.94f
 
-    const val HOME_WIDE_START = 0.64f
-    const val HOME_WIDE_MID = 0.79f
-    const val HOME_WIDE_LOW = 0.91f
-    const val HOME_WIDE_TAIL = 0.97f
-
-    const val DETAIL_START = 0.74f
-    const val DETAIL_MID = 0.85f
-    const val DETAIL_LOW = 0.94f
-    const val DETAIL_TAIL = 0.985f
-
-    const val MID_ALPHA = 0.66f
-    const val LOW_ALPHA = 0.16f
-    const val TAIL_ALPHA = 0.03f
-
-    fun homeBottomMaskBrush(isWideHero: Boolean): Brush {
-        val start = if (isWideHero) HOME_WIDE_START else HOME_PORTRAIT_START
-        val mid = if (isWideHero) HOME_WIDE_MID else HOME_PORTRAIT_MID
-        val low = if (isWideHero) HOME_WIDE_LOW else HOME_PORTRAIT_LOW
-        val tail = if (isWideHero) HOME_WIDE_TAIL else HOME_PORTRAIT_TAIL
-        return Brush.verticalGradient(
-            0.00f to Color.Black,
-            start to Color.Black,
-            mid to Color.Black.copy(alpha = MID_ALPHA),
-            low to Color.Black.copy(alpha = LOW_ALPHA),
-            tail to Color.Black.copy(alpha = TAIL_ALPHA),
-            1.00f to Color.Transparent
-        )
+    private fun buildSmoothBottomMaskBrush(
+        start: Float,
+        end: Float = FEATHER_ZERO_END,
+        startY: Float? = null,
+        endY: Float? = null
+    ): Brush {
+        val safeStart = start.coerceIn(0f, end - 0.05f)
+        val stops = buildList {
+            add(0.00f to Color.Black)
+            add(safeStart to Color.Black)
+            val steps = 12
+            for (i in 1..steps) {
+                val u = i.toFloat() / steps.toFloat()
+                val stop = safeStart + (end - safeStart) * u
+                val a = (0.5 * (1.0 + kotlin.math.cos(Math.PI * u))).toFloat().coerceIn(0f, 1f)
+                add(stop to Color.Black.copy(alpha = a))
+            }
+            add(1.00f to Color.Transparent)
+        }.toTypedArray()
+        return if (startY != null && endY != null) {
+            Brush.verticalGradient(colorStops = stops, startY = startY, endY = endY)
+        } else {
+            Brush.verticalGradient(colorStops = stops)
+        }
     }
 
-    fun detailBottomMaskBrush(): Brush = Brush.verticalGradient(
-        0.00f to Color.Black,
-        DETAIL_START to Color.Black,
-        DETAIL_MID to Color.Black.copy(alpha = MID_ALPHA),
-        DETAIL_LOW to Color.Black.copy(alpha = LOW_ALPHA),
-        DETAIL_TAIL to Color.Black.copy(alpha = TAIL_ALPHA),
-        1.00f to Color.Transparent
-    )
+    fun homeBottomMaskBrush(isWideHero: Boolean, startY: Float? = null, endY: Float? = null): Brush =
+        buildSmoothBottomMaskBrush(
+            start = if (isWideHero) HOME_WIDE_START else HOME_PORTRAIT_START,
+            startY = startY,
+            endY = endY
+        )
+
+    fun detailBottomMaskBrush(startY: Float? = null, endY: Float? = null): Brush =
+        buildSmoothBottomMaskBrush(start = DETAIL_START, startY = startY, endY = endY)
 
     fun flightBottomMaskBrush(
         heroTopAligned: Boolean,
@@ -417,26 +415,19 @@ object HeroFeatherSpec {
         endY: Float
     ): Brush {
         val t = progress.coerceIn(0f, 1f)
-        fun mix(a: Float, b: Float) = a + (b - a) * t
         val s0 = if (heroTopAligned) HOME_PORTRAIT_START else HOME_WIDE_START
-        val m0 = if (heroTopAligned) HOME_PORTRAIT_MID else HOME_WIDE_MID
-        val l0 = if (heroTopAligned) HOME_PORTRAIT_LOW else HOME_WIDE_LOW
-        val e0 = if (heroTopAligned) HOME_PORTRAIT_TAIL else HOME_WIDE_TAIL
-        return Brush.verticalGradient(
-            0.00f to Color.Black,
-            mix(s0, DETAIL_START) to Color.Black,
-            mix(m0, DETAIL_MID) to Color.Black.copy(alpha = MID_ALPHA),
-            mix(l0, DETAIL_LOW) to Color.Black.copy(alpha = LOW_ALPHA),
-            mix(e0, DETAIL_TAIL) to Color.Black.copy(alpha = TAIL_ALPHA),
-            1.00f to Color.Transparent,
+        val start = s0 + (DETAIL_START - s0) * t
+        return buildSmoothBottomMaskBrush(
+            start = start,
+            end = FEATHER_ZERO_END,
             startY = startY,
             endY = endY
         )
     }
 
     fun topScrimBrush(isDark: Boolean, ambientCanvas: Color): Brush = Brush.verticalGradient(
-        0.00f to (if (isDark) Color.Black.copy(alpha = 0.30f) else ambientCanvas.copy(alpha = 0.24f)),
-        0.45f to (if (isDark) Color.Black.copy(alpha = 0.10f) else ambientCanvas.copy(alpha = 0.08f)),
+        0.00f to (if (isDark) Color.Black.copy(alpha = 0.24f) else ambientCanvas.copy(alpha = 0.13f)),
+        0.48f to (if (isDark) Color.Black.copy(alpha = 0.08f) else ambientCanvas.copy(alpha = 0.04f)),
         1.00f to Color.Transparent
     )
 
@@ -444,9 +435,7 @@ object HeroFeatherSpec {
 
     fun homeBottomScrimBrush(isDark: Boolean, ambientCanvas: Color): Brush = Brush.verticalGradient(
         0.00f to Color.Transparent,
-        0.48f to ambientCanvas.copy(alpha = if (isDark) 0.16f else 0.14f),
-        0.80f to ambientCanvas.copy(alpha = if (isDark) 0.10f else 0.08f),
-        0.95f to ambientCanvas.copy(alpha = 0.02f),
+        0.55f to ambientCanvas.copy(alpha = if (isDark) 0.10f else 0.08f),
         1.00f to Color.Transparent
     )
 }

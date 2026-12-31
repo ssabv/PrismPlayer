@@ -136,6 +136,8 @@ private enum class ServerSortMode(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ResourceLibraryScreen(
+    openAddOnEntry: Boolean = false,
+    onAddRequestConsumed: () -> Unit = {},
     servers: List<MediaServerConfig>,
     activeServer: MediaServerConfig?,
     isServerLoading: Boolean,
@@ -168,6 +170,12 @@ fun ResourceLibraryScreen(
     var filter by remember { mutableStateOf(ServerFilter.ALL) }
     var sortMode by remember { mutableStateOf(ServerSortMode.DEFAULT) }
     var showAddServerDialog by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(openAddOnEntry) {
+        if (openAddOnEntry) {
+            showAddServerDialog = true
+            onAddRequestConsumed()
+        }
+    }
     var showMoreMenu by remember { mutableStateOf(false) }
     var serverPendingDelete by remember { mutableStateOf<MediaServerConfig?>(null) }
     var serverPendingEdit by remember { mutableStateOf<MediaServerConfig?>(null) }
@@ -266,12 +274,12 @@ fun ResourceLibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("资源", color = textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text("媒体库", color = textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("已连接 ${servers.size} 个媒体服务器", color = textSecondary, fontSize = 12.sp)
+                            Text("已添加 ${servers.size} 个媒体服务器", color = textSecondary, fontSize = 12.sp)
                             if (isRefreshingPings) {
                                 Text("· 测速中…", color = textPrimary.copy(alpha = 0.78f), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                             }
@@ -452,8 +460,10 @@ fun ResourceLibraryScreen(
                 }
             } else {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        filteredServers.chunked(2).forEach { row ->
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val columns = if (maxWidth >= 324.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f) 2 else 1
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        filteredServers.chunked(columns).forEach { row ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -498,7 +508,8 @@ fun ResourceLibraryScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                if (row.size < columns) Spacer(modifier = Modifier.weight(1f))
+                            }
                             }
                         }
                     }
@@ -575,8 +586,8 @@ fun ResourceLibraryScreen(
                             ServerProtocol.JELLYFIN -> Color(0xFF6366F1)
                         }
                         val desc = when (p) {
-                            ServerProtocol.EMBY -> "支持多线路、多服聚合与原生播放进度同步"
-                            ServerProtocol.FEINIU -> "fnOS 私有云原生影视服务，默认端口 5666，支持原画直连"
+                            ServerProtocol.EMBY -> "多线路 · 跨服聚合 · 进度同步"
+                            ServerProtocol.FEINIU -> "fnOS 私有云 · 默认端口 5666"
                             ServerProtocol.JELLYFIN -> "开源媒体服务器，支持直连与硬解播放"
                         }
                         Row(
@@ -613,7 +624,7 @@ fun ResourceLibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(p.label, color = textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text(desc, color = textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(desc, color = textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Icon(
                                 imageVector = Icons.Rounded.ChevronRight,
@@ -1508,9 +1519,9 @@ private fun AmbientServerCard(
     val glowAlpha = if (isDark) 0.26f else 0.18f
     var showCardMenu by remember { mutableStateOf(false) }
 
-    Box(
+    Column(
         modifier = modifier
-            .height(126.dp)
+            .heightIn(min = 126.dp)
             .repaintBoundary()
             .clip(RoundedCornerShape(20.dp))
             .background(baseColor)
@@ -1531,22 +1542,8 @@ private fun AmbientServerCard(
             .combinedClickable(onClick = onClick, onLongClick = { showCardMenu = true })
             .padding(14.dp)
     ) {
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(if (server.activeLineIndex == 0) "主线路" else "备用线路 ${server.activeLineIndex}",
-                color = textSecondary, fontSize = 11.sp, lineHeight = 14.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (server.lastPingMs >= 0) "${server.lastPingMs} ms" else "待测速",
-                    color = if (server.lastPingMs >= 0) (if (isDark) Color(0xFF68E4A2) else Color(0xFF087748)) else textSecondary,
-                    fontSize = 11.sp, fontWeight = FontWeight.Bold, lineHeight = 14.sp)
-                if (server.lastActiveAtMs > 0) Text(formatRelativeTime(server.lastActiveAtMs), color = textSecondary, fontSize = 10.sp, lineHeight = 14.sp)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("电影 ${server.movieCount}", color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp)
-                Text("剧集 ${server.seriesCount}", color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp)
-            }
-        }
         Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.TopStart),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top
         ) {
@@ -1571,7 +1568,7 @@ private fun AmbientServerCard(
             Box {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable { showCardMenu = true },
                     contentAlignment = Alignment.Center
@@ -1599,6 +1596,32 @@ private fun AmbientServerCard(
 
         }
 
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(if (server.activeLineIndex == 0) "主线路" else "备用线路 ${server.activeLineIndex}",
+                color = textSecondary, fontSize = 11.sp, lineHeight = 14.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    when {
+                        server.lastPingMs >= 0L -> "${server.lastPingMs} ms"
+                        server.lastPingMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE -> "连接超时"
+                        else -> "待测速"
+                    },
+                    color = when {
+                        server.lastPingMs == com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE ->
+                            if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828)
+                        server.lastPingMs < 0L -> textSecondary
+                        server.lastPingMs > 250 -> if (isDark) Color(0xFFFFC66B) else Color(0xFF924700)
+                        isDark -> Color(0xFF68E4A2)
+                        else -> Color(0xFF087748)
+                    },
+                    fontSize = 11.sp, fontWeight = FontWeight.Bold, lineHeight = 14.sp)
+                if (server.lastActiveAtMs > 0) Text(formatRelativeTime(server.lastActiveAtMs), color = textSecondary, fontSize = 10.sp, lineHeight = 14.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("电影 ${server.movieCount}", color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp)
+                Text("剧集 ${server.seriesCount}", color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+        }
     }
 }
 

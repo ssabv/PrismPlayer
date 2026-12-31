@@ -222,7 +222,7 @@ class FeiniuMediaClient(
 
     suspend fun pingAndStats(original: MediaServerConfig): MediaServerConfig = withContext(Dispatchers.IO) {
         FeiniuAuthRegistry.register(original.effectiveBaseUrl(), original.accessToken)
-        val ping = probeLatency(original.effectiveBaseUrl()) ?: -1L
+        val ping = probeLatency(original.effectiveBaseUrl()) ?: com.prism.player.core.player.ServerPingSummaryLogic.PING_UNREACHABLE
         val sumData = executeApi(original.effectiveBaseUrl(), original.accessToken, "/mediadb/sum", "GET")
             ?.takeIf { it.optInt("code", -1) == 0 }
             ?.optJSONObject("data")
@@ -361,11 +361,11 @@ class FeiniuMediaClient(
         out.sortedBy { it.episodeNumber ?: Int.MAX_VALUE }
     }
 
-    suspend fun search(server: MediaServerConfig, query: String): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun search(server: MediaServerConfig, query: String, strict: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         FeiniuAuthRegistry.register(server.effectiveBaseUrl(), server.accessToken)
         val resp = executeApi(server.effectiveBaseUrl(), server.accessToken, "/search/list", "GET", queryParams = mapOf("q" to query.trim()))
-            ?.takeIf { it.optInt("code", -1) == 0 } ?: return@withContext emptyList()
-        val arr = resp.optJSONArray("data") ?: return@withContext emptyList()
+            ?.takeIf { it.optInt("code", -1) == 0 } ?: if (strict) error("搜索请求失败") else return@withContext emptyList()
+        val arr = resp.optJSONArray("data") ?: if (strict) error("搜索响应异常") else return@withContext emptyList()
         val out = ArrayList<MediaItem>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue

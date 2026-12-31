@@ -96,6 +96,8 @@ internal fun PrismSearchPage(
     active: Boolean,
     close: () -> Unit,
     open: (MediaItem, PosterOriginBounds?) -> Unit,
+    addServer: () -> Unit,
+    openDiagnostics: () -> Unit,
     showRatingBadge: Boolean = true
 ) {
     val context = LocalContext.current
@@ -120,27 +122,31 @@ internal fun PrismSearchPage(
     val current = person
     val client = remember { MediaServerClient() }
     val focus = LocalFocusManager.current
-    val list = remember(query, actors, current, servers) { mutableStateListOf<MediaItem>() }
-    var busy by remember(query, actors, current, servers) { mutableStateOf(query.isNotBlank()) }
+    var retry by remember { mutableStateOf(0) }
+    val targets = servers.filter { current == null || it.id == current.serverId }
+    var failures by remember(query, actors, current, servers, retry) { mutableStateOf(0) }
+    val list = remember(query, actors, current, servers, retry) { mutableStateListOf<MediaItem>() }
+    var busy by remember(query, actors, current, servers, retry) { mutableStateOf(query.isNotBlank()) }
     val people = actors && current == null
     val term = query.trim()
     val isLink = term.contains("://")
 
-    LaunchedEffect(list, query, actors, current, servers) {
+    LaunchedEffect(query, actors, current, servers, retry) {
         if (term.isBlank() || isLink) return@LaunchedEffect
         delay(280)
         coroutineScope {
-            servers.filter { current == null || it.id == current.serverId }.forEach { server ->
+            targets.forEach { server ->
                 launch {
                     val batch = try {
                         when {
                             current != null -> client.filmography(server, current.id)
                             people -> client.searchActors(server, term)
-                            else -> client.search(server, term).filter { it.type == "Movie" || it.type == "Series" }
+                            else -> client.search(server, term, strict = true).filter { it.type == "Movie" || it.type == "Series" }
                         }
                     } catch (cancel: kotlinx.coroutines.CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
+                        failures++
                         emptyList()
                     }
                     list.addAll(batch.distinctBy { it.id }.map { it.copy(serverId = server.id) })
@@ -346,15 +352,15 @@ internal fun PrismSearchPage(
 
             // 主内容区
             when {
-                servers.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("请先连接媒体服务器", color = textSecondary, fontSize = 14.sp)
-                    }
+                isLink -> SearchAction("直链可在诊断与实验室打开", "前往直链播放") {
+                    focus.clearFocus()
+                    close()
+                    openDiagnostics()
                 }
-                isLink -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("直链播放请前往设置 → 诊断与实验室", color = textSecondary, fontSize = 14.sp)
-                    }
+                servers.isEmpty() -> SearchAction("连接媒体服务器后即可搜索影片", "添加媒体服务器") {
+                    focus.clearFocus()
+                    close()
+                    addServer()
                 }
                 term.isEmpty() && current == null -> {
                     LazyColumn(
@@ -565,7 +571,9 @@ internal fun PrismSearchPage(
                             trackColor = textPrimary.copy(alpha = 0.10f)
                         )
                     }
-                    if (!busy && list.isEmpty()) {
+                    if (!busy && list.isEmpty() && failures > 0) {
+                            SearchAction(if (failures == targets.size) "服务器连接失败" else "部分服务器连接失败，其余未找到匹配结果", "重新搜索") { retry++ }
+                        } else if (!busy && list.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("暂无匹配结果", color = textSecondary, fontSize = 14.sp)
                         }
@@ -575,6 +583,9 @@ internal fun PrismSearchPage(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
                             ) {
+                                if (!busy && failures > 0) item {
+                                    SearchAction("${failures} 个服务器连接失败，已显示其余结果", "重新搜索") { retry++ }
+                                }
                                 items(list, key = { "${it.serverId}:${it.id}" }) { item ->
                                     var bounds by remember { mutableStateOf<Rect?>(null) }
                                     val serverName = servers.firstOrNull { it.id == item.serverId }?.displayName
@@ -665,5 +676,13 @@ internal fun PrismSearchPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchAction(message: String, action: String, run: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        androidx.compose.material3.TextButton(onClick = run) { Text(action) }
     }
 }

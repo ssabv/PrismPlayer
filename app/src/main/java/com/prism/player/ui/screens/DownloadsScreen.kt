@@ -452,7 +452,7 @@ private fun DownloadTaskRow(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onPrimaryAction, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onPrimaryAction, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = when (task.status) {
                         DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> Icons.Rounded.Pause
@@ -465,7 +465,7 @@ private fun DownloadTaskRow(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
                     contentDescription = "删除",
