@@ -43,9 +43,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -1226,6 +1229,7 @@ fun PrismBottomDock(
 
     BoxWithConstraints(
         modifier = modifier
+            .widthIn(max = 460.dp)
             .fillMaxWidth()
             .padding(horizontal = 18.dp)
             .height(dockHeight)
@@ -1298,6 +1302,7 @@ fun PrismBottomDock(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                         var currentX = localDownX
+                        val touchSlopPx = viewConfiguration.touchSlop
                         var dragged = false
 
                         while (true) {
@@ -1314,7 +1319,7 @@ fun PrismBottomDock(
                             lastTouchX = newX
                             lastEventTime = change.uptimeMillis
                             currentX = newX
-                            if (abs(dx) > 1.5f || abs(dy) > 3f) {
+                            if (abs(currentX - localDownX) > touchSlopPx || abs(dy) > touchSlopPx) {
                                 dragged = true
                                 change.consume()
                             }
@@ -1352,11 +1357,7 @@ fun PrismBottomDock(
                         }
 
                         isPressed = false
-                        val targetIndex = if (dragged) {
-                            (dragOffsetPx.value / tabWidthPx).roundToInt().coerceIn(0, tabCount - 1)
-                        } else {
-                            (currentX / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
-                        }
+                        val targetIndex = (currentX / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
 
                         // 松手：带着当前拖动速度切到更软的弹簧 → 果冻回弹过冲（velocityStretch 会先冲成负数=反向压扁再回正）
                         scope.launch {
@@ -2012,3 +2013,9 @@ fun PrismBatteryIcon(
         }
     }
 }
+
+/**
+ * 平板与大屏左侧悬浮液态玻璃导航栏（Navigation Rail）：
+ * 与手机端 PrismBottomDock 共用 PrismTab（首页、观看、媒体库、设置）与液态玻璃视觉语言，
+ * 释放宽屏纵向空间，并保留全局搜索球入口。
+ */

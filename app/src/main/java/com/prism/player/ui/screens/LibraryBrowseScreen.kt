@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -396,36 +397,59 @@ fun LibraryBrowseScreen(
                 )
             }
 
-            Row(
+            androidx.compose.foundation.layout.BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(CircleShape)
                     .background(textPrimary.copy(alpha = .075f))
-                    .padding(3.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(3.dp)
             ) {
-                listOf("节目", "类型", "文件夹").forEachIndexed { index, label ->
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(if (tab == index) surface.copy(alpha = .91f) else Color.Transparent)
-                            .clickable {
-                                tab = index
-                                path = emptyList()
-                                showSearch = false
-                                if (searchQuery.isNotEmpty()) onChangeQuery("")
-                            }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            label,
-                            fontSize = 13.sp,
-                            color = if (tab == index) textPrimary else textSecondary,
-                            fontWeight = if (tab == index) FontWeight.Bold else FontWeight.Normal
+                val segTabs = listOf("节目", "类型", "文件夹")
+                val segWidth = maxWidth / segTabs.size
+                val pillOffset by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = segWidth * tab,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 420f),
+                    label = "browseTabPillOffset"
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = pillOffset)
+                        .width(segWidth)
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(surface.copy(alpha = .92f))
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    segTabs.forEachIndexed { index, label ->
+                        val labelColor by androidx.compose.animation.animateColorAsState(
+                            targetValue = if (tab == index) textPrimary else textSecondary,
+                            animationSpec = androidx.compose.animation.core.tween(180),
+                            label = "browseTabColor_$index"
                         )
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    tab = index
+                                    path = emptyList()
+                                    showSearch = false
+                                    if (searchQuery.isNotEmpty()) onChangeQuery("")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 13.sp,
+                                color = labelColor,
+                                fontWeight = if (tab == index) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     }
                 }
             }
@@ -477,7 +501,11 @@ fun LibraryBrowseScreen(
                 val waveTilt = remember { Animatable(0f) }
                 val maxOverscrollPx = with(LocalDensity.current) { 58.dp.toPx() }
                 val maxWavePx = with(LocalDensity.current) { 18.dp.toPx() }
-                val cols = posterColumns.coerceIn(2, 4)
+                val cfgWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val baseCols = posterColumns.coerceIn(2, 4)
+                val cols = if (cfgWidthDp >= 600) {
+                    ((cfgWidthDp - 96) / 145).coerceIn(baseCols, 7)
+                } else baseCols
                 val seenItemIds = remember(view.id, tab, group?.id) { mutableSetOf<String>() }
                 val qBounceConnection = remember(maxOverscrollPx) {
                     object : NestedScrollConnection {

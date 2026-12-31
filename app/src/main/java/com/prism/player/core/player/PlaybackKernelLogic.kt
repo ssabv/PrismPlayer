@@ -2716,8 +2716,8 @@ object HeroTransitionMath {
 
     // Use the same progress for opening, predictive back and cancellation.
     // All transitions are strictly phased with zero body-text overlap and zero dead gap.
-    fun captionReveal(hp: Float): Float = smoothStep((hp - 0.74f) / 0.20f)
-    fun captionArrival(hp: Float): Float = smoothStep((hp - 0.70f) / 0.04f)
+    fun captionReveal(hp: Float): Float = if (hp >= FLIGHT_END_HP) 1f else 0f
+    fun captionArrival(hp: Float): Float = if (hp >= FLIGHT_END_HP) 1f else 0f
     fun secondaryFade(hp: Float): Float = 1f - smoothStep(hp / 0.22f)
     fun detailTextReveal(hp: Float): Float = smoothStep((hp - 0.22f) / 0.36f)
 

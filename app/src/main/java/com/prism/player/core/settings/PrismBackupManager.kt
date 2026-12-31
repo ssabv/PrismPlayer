@@ -80,16 +80,18 @@ object PrismBackupManager {
         }
         root.optJSONObject("settings")?.let { sObj ->
             prefs.applyFromJson(sObj)
+            RatingProvider.clearDetailCache()
             restoredSettings = true
         }
         root.optJSONObject("seriesTrackPrefs")?.let { tObj ->
             restoredTracks = tObj.length()
             trackPrefs.importJson(tObj)
         }
-        if (root.has("doubanCookie")) {
-            val cookie = root.optString("doubanCookie", "")
-            RatingProvider.importCookie(context, cookie)
-            restoredCookie = cookie.isNotBlank()
+        val importedCookie = root.optString("doubanCookie", "")
+            .ifBlank { root.optJSONObject("settings")?.optString("doubanCookie", "").orEmpty() }
+        if (importedCookie.isNotBlank()) {
+            RatingProvider.importCookie(context, importedCookie)
+            restoredCookie = RatingProvider.hasCookie(context)
         }
         root.optJSONArray("customBadgePacks")?.let { arr ->
             restoredBadgePacks = BadgePackManager.importCustomPacksJson(context, arr)
@@ -105,6 +107,7 @@ object PrismBackupManager {
         buildString {
             append("导入成功：服务器 $serverCount 个")
             if (restoredSettings) append("、偏好设置")
+            if (prefs.settings.value.mdbListApiKey.isNotBlank()) append("、MDBList 密钥")
             if (restoredCookie) append("、豆瓣 Cookie")
             if (restoredBadgePacks > 0) append("、自定义徽章包 $restoredBadgePacks 个")
             if (restoredSubs > 0) append("、追剧订阅 $restoredSubs 条")

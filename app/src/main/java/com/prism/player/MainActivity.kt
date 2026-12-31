@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -111,6 +112,7 @@ import com.prism.player.ui.components.PlayerTransitionState
 import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.PrismBottomDock
 import com.prism.player.ui.components.PrismTab
+import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
 import com.prism.player.ui.components.freezeWhenHidden
 import com.prism.player.ui.components.isValidPlaybackAnchor
 import com.prism.player.ui.screens.ContinueWatchingBrowseScreen
@@ -751,9 +753,14 @@ private fun PrismApp(
         com.prism.player.core.metadata.RatingProvider.setTmdbBaseUrl(settings.tmdbApiBaseUrl)
     }
 
-    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen) {
+    val adaptiveInfo = rememberPrismAdaptiveInfo(tabletModeEnabled = settings.tabletMode)
+    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen, settings.tabletMode) {
         if (!inPipMode && !inPlayerScreen && activeFlight == null && !activity.isInMultiWindowMode) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            activity.requestedOrientation = if (settings.tabletMode) {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
         if (activeFlight?.phase == PlaybackTransitionPhase.PLAYING &&
             !inPipMode &&
@@ -1075,7 +1082,8 @@ private fun PrismApp(
         Box(modifier = Modifier.fillMaxSize().freezeWhenHidden(hideUnderlyingPages)) {
             var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
             androidx.compose.runtime.CompositionLocalProvider(
-                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette
+                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette,
+                com.prism.player.ui.theme.LocalTabletModeEnabled provides settings.tabletMode
             ) {
             // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
             val shellSlide = remember { com.prism.player.ui.components.PushParent() }
@@ -1263,8 +1271,8 @@ private fun PrismApp(
                 }
             }
 
-            // 模块五：设置二级子页面与服务器独立编辑页统一隐藏底部主导航栏
-            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen) ||
+            // 模块五：设置二级子页面（仅手机单栏模式）与服务器独立编辑页统一隐藏主导航栏
+            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen && !adaptiveInfo.useSplitPane) ||
                 (selectedTab == PrismTab.RESOURCES && resourceEditorOpen)
             if (!hideDock) {
                 PrismBottomDock(

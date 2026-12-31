@@ -5,7 +5,7 @@ internal object PortableSettings {
     val keys = setOf(
         "themeMode", "visualStyle", "enablePosterDiffusion", "glassLight", "ambientBlur", "ambientFade",
         "ambientMode", "glassBlur", "controlBlur", "glassLens", "enableLiquidGlass", "showSearchOrb",
-        "autoCollapseDockOnScroll", "transitionDurationMs", "heroStyle", "posterColumns", "showRatingBadge",
+        "tabletMode", "autoCollapseDockOnScroll", "transitionDurationMs", "heroStyle", "posterColumns", "showRatingBadge",
         "showHomeHero", "showHomeContinueWatching", "showHomeCategoryShelves", "showHomeCapabilities",
         "enableMediaBadges", "showBadgesInPlayer", "showBadgesInResourceCards", "showRatingsBar",
         "enginePreference", "mpvHwdecMode", "dolbyOutputPolicy", "exoDvToneMapMode", "mpvPreferHdrBase",

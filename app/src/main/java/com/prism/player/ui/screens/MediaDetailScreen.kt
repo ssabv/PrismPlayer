@@ -252,10 +252,15 @@ fun MediaDetailScreen(
     val subtleDivider = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
     val isSeries = item.type.equals("Series", ignoreCase = true)
 
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val rawCoverHeight = if (captionMotion != null) {
-        com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
-    } else (screenHeightDp * 0.55f).dp.coerceIn(405.dp, 510.dp)
+    val detailConfig = LocalConfiguration.current
+    val screenWidthDp = detailConfig.screenWidthDp
+    val screenHeightDp = detailConfig.screenHeightDp
+    val isTabletLandscape = screenWidthDp >= 600 && screenWidthDp > screenHeightDp
+    val rawCoverHeight = when {
+        isTabletLandscape -> (screenHeightDp * 0.48f).dp.coerceIn(270.dp, 370.dp)
+        captionMotion != null -> com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
+        else -> (screenHeightDp * 0.55f).dp.coerceIn(405.dp, 510.dp)
+    }
     // Let the feather continue behind the rating row without pushing the controls down.
     val ratingOverlap = if (settings.showRatingsBar) 44.dp else 24.dp
     val coverHeight = with(density) { rawCoverHeight.toPx().roundToInt().toDp() }
@@ -667,6 +672,7 @@ fun MediaDetailScreen(
             ) {
                 // 1. 头部海报与简介
                 item {
+                    val isTabletDetail = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().useSplitPane
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
@@ -901,6 +907,7 @@ fun MediaDetailScreen(
                                     .background(com.prism.player.ui.theme.HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
                             )
 
+                            if (!isTabletDetail) {
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -930,8 +937,422 @@ fun MediaDetailScreen(
                                     )
                                 }
                             }
+                            }
                         }
 
+                        if (isTabletDetail) {
+                            val ratingAppCtx = context.applicationContext
+                            val cachedDetailSeed = remember(item.serverId, item.id) {
+                                com.prism.player.core.metadata.RatingProvider.cachedBundle(ratingAppCtx, item)?.second
+                            }
+                            val liveDetailBundle by remember(item.serverId, item.id) {
+                                com.prism.player.core.metadata.RatingProvider.ratingUpdates(item)
+                            }.collectAsState()
+                            val effectiveRatings = remember(ratings, liveDetailBundle, cachedDetailSeed) {
+                                val a = ratings
+                                val b = liveDetailBundle?.ratings
+                                val c = cachedDetailSeed?.ratings
+                                if (a == null && b == null && c == null) null
+                                else com.prism.player.core.metadata.MultiSourceRatings(
+                                    doubanScore = a?.doubanScore ?: b?.doubanScore ?: c?.doubanScore,
+                                    doubanUrl = a?.doubanUrl ?: b?.doubanUrl ?: c?.doubanUrl,
+                                    tmdbScore = a?.tmdbScore ?: b?.tmdbScore ?: c?.tmdbScore,
+                                    tmdbUrl = a?.tmdbUrl ?: b?.tmdbUrl ?: c?.tmdbUrl,
+                                    imdbScore = a?.imdbScore ?: b?.imdbScore ?: c?.imdbScore,
+                                    imdbUrl = a?.imdbUrl ?: b?.imdbUrl ?: c?.imdbUrl,
+                                    rottenTomatoesScore = a?.rottenTomatoesScore ?: b?.rottenTomatoesScore ?: c?.rottenTomatoesScore
+                                )
+                            }
+                            val effectiveExtraRatings = remember(extraRatings, liveDetailBundle, cachedDetailSeed) {
+                                buildMap {
+                                    cachedDetailSeed?.extra?.let { putAll(it) }
+                                    liveDetailBundle?.extra?.let { putAll(it) }
+                                    putAll(extraRatings)
+                                }
+                            }
+                            val metaSubLine = buildList {
+                                if (item.runtimeMinutes > 0) add("${item.runtimeMinutes}分钟")
+                                item.premiereDate?.let { add(it) } ?: item.year?.let { add("$it") }
+                                item.officialRating?.let { add(it) }
+                                if (isSeries && item.episodeCount != null) add("${item.episodeCount}集")
+                                if (item.genres.isNotEmpty()) add(item.genres.take(2).joinToString(" / "))
+                            }.distinct()
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 20.dp, end = 24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                val posterImg = item.primaryUrl.ifBlank { item.backdropUrl }
+                                Box(
+                                    modifier = Modifier
+                                        .width(222.dp)
+                                        .aspectRatio(2f / 3f)
+                                        .shadow(
+                                            elevation = if (isDark) 18.dp else 12.dp,
+                                            shape = RoundedCornerShape(16.dp),
+                                            ambientColor = Color.Black.copy(alpha = 0.28f),
+                                            spotColor = Color.Black.copy(alpha = 0.34f)
+                                        )
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0))
+                                        .border(
+                                            0.8.dp,
+                                            if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.80f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                ) {
+                                    if (posterImg.isNotBlank()) {
+                                        AsyncImage(
+                                            model = ImageCacheHelper.buildCachedImageRequest(
+                                                context, posterImg, item.id, "primary", item.primaryTag, "w600"
+                                            ),
+                                            contentDescription = item.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(top = 2.dp)
+                                        .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+                                    horizontalAlignment = Alignment.Start,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(82.dp)
+                                            .captionTarget(captionMotion, captionMotion?.captions?.title),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (!item.logoUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = ImageCacheHelper.buildCachedImageRequest(
+                                                    context, item.logoUrl, item.id, "logo", item.logoTag, "w720"
+                                                ),
+                                                contentDescription = item.name,
+                                                contentScale = ContentScale.Fit,
+                                                alignment = Alignment.CenterStart,
+                                                modifier = Modifier
+                                                    .widthIn(max = 400.dp)
+                                                    .height(82.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = item.name,
+                                                color = textPrimary,
+                                                fontSize = 30.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    if (settings.showRatingsBar) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(22.dp)
+                                                .captionTarget(captionMotion, captionMotion?.captions?.ratings),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            MinimalRatingsLine(
+                                                item = item,
+                                                ratings = effectiveRatings,
+                                                settings = settings,
+                                                textPrimary = textPrimary,
+                                                textSecondary = textSecondary,
+                                                extraRatings = effectiveExtraRatings,
+                                                allowMdbFallback = true,
+                                                alignStart = true,
+                                                onOpenUrl = openUrl
+                                            )
+                                        }
+                                    }
+
+                                    if (metaSubLine.isNotEmpty()) {
+                                        Text(
+                                            text = metaSubLine.joinToString(" · "),
+                                            color = textSecondary,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (settings.enableMediaBadges && coreHeaderBadges.isNotEmpty()) {
+                                        val borderlessPack = BadgePackManager.isBuiltInBorderlessPack(activeBadgePack.id) ||
+                                            activeBadgePack.rules.any { it.iconUrl.isNotBlank() }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(if (borderlessPack) 8.dp else 6.dp, Alignment.Start),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            coreHeaderBadges.forEach { tag ->
+                                                PrismSpecBadge(tag = tag, pack = activeBadgePack, compact = false)
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        var playBounds by remember { mutableStateOf<Rect?>(null) }
+                                        val hasDetailBackdrop = item.heroBackdropUrl.isNotBlank() || item.backdropUrl.isNotBlank()
+                                        LiquidGlassCapsuleButton(
+                                            onClick = {
+                                                val anchor = playBounds?.let { bounds ->
+                                                    PlaybackSourceAnchor(
+                                                        bounds = bounds,
+                                                        isCard = false,
+                                                        cornerRadiusDp = 24f,
+                                                        label = ctaLabel,
+                                                        surfaceColor = Color(0xFF101318),
+                                                        contentColor = Color.White,
+                                                        coverFlight = true,
+                                                        imageUrl = fallbackSeriesBackdrop,
+                                                        imageItemId = item.id,
+                                                        imageType = if (hasDetailBackdrop) "backdrop" else "primary",
+                                                        imageTag = if (hasDetailBackdrop) item.backdropTag else item.primaryTag,
+                                                        imageSizeTier = if (hasDetailBackdrop) "w1600" else "w600",
+                                                        placeholderCacheKey = if (hasDetailBackdrop && item.primaryUrl.isNotBlank()) {
+                                                            ImageCacheHelper.cacheKey(item.id, "primary", item.primaryTag, "w600")
+                                                        } else null
+                                                    )
+                                                }
+                                                val chosen = selectedVersion
+                                                if (chosen != null) onPlayVersion(chosen, anchor)
+                                                else onPlayItem(primaryPlayTarget, anchor)
+                                            },
+                                            enabled = !isPlayButtonLoading,
+                                            backdrop = detailBgBackdrop,
+                                            shape = RoundedCornerShape(50),
+                                            tintColor = playBtnTint,
+                                            blurRadius = 6.dp,
+                                            refractionHeight = 14.dp,
+                                            refractionAmount = 26.dp,
+                                            borderWidth = 1.0.dp,
+                                            borderAlpha = if (isDark) 0.65f else 0.88f,
+                                            modifier = Modifier
+                                                .widthIn(min = 196.dp, max = 268.dp)
+                                                .height(46.dp)
+                                                .shadow(
+                                                    elevation = if (isDark) 8.dp else 6.dp,
+                                                    shape = RoundedCornerShape(50),
+                                                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                                                    spotColor = Color.Black.copy(alpha = 0.22f)
+                                                )
+                                                .onGloballyPositioned { if (it.isAttached) playBounds = it.boundsInWindow() }
+                                        ) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                AnimatedContent(
+                                                    targetState = isPlayButtonLoading to ctaLabel,
+                                                    transitionSpec = {
+                                                        fadeIn(tween(220, easing = detailEaseOutCubic)) togetherWith fadeOut(tween(150))
+                                                    },
+                                                    label = "tabletCtaContent"
+                                                ) { (loading, label) ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center,
+                                                        modifier = Modifier.padding(horizontal = 20.dp)
+                                                    ) {
+                                                        if (loading) {
+                                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = playBtnFg)
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text("正在加载", color = playBtnFg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                                        } else {
+                                                            Icon(Icons.Rounded.PlayArrow, null, tint = playBtnFg, modifier = Modifier.size(21.dp))
+                                                            Spacer(modifier = Modifier.width(5.dp))
+                                                            Text(label, color = playBtnFg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        LiquidGlassCircleButton(
+                                            onClick = { onToggleFavorite(item) },
+                                            backdrop = detailBgBackdrop,
+                                            size = 46.dp,
+                                            tintColor = secondaryBtnTint,
+                                            blurRadius = 6.dp,
+                                            refractionHeight = 14.dp,
+                                            refractionAmount = 26.dp,
+                                            borderWidth = 1.0.dp,
+                                            borderAlpha = if (isDark) 0.65f else 0.88f,
+                                            modifier = Modifier.shadow(
+                                                elevation = if (isDark) 8.dp else 6.dp,
+                                                shape = CircleShape,
+                                                ambientColor = Color.Black.copy(alpha = 0.16f),
+                                                spotColor = Color.Black.copy(alpha = 0.22f)
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = if (item.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                contentDescription = if (item.isFavorite) "取消收藏" else "收藏",
+                                                tint = if (item.isFavorite) Color(0xFFEF4444) else secondaryBtnIconTint,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        val isSeriesEpisodeTarget = isSeries && primaryPlayTarget.type.equals("Episode", ignoreCase = true)
+                                        var showPlayedMenuTab by remember { mutableStateOf(false) }
+                                        Box {
+                                            LiquidGlassCircleButton(
+                                                onClick = {
+                                                    if (isSeriesEpisodeTarget) {
+                                                        showPlayedMenuTab = true
+                                                    } else {
+                                                        onTogglePlayed(primaryPlayTarget)
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            if (primaryPlayTarget.isPlayed) "已取消看过标记" else "已标记为已观看",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                backdrop = detailBgBackdrop,
+                                                size = 46.dp,
+                                                tintColor = secondaryBtnTint,
+                                                blurRadius = 6.dp,
+                                                refractionHeight = 14.dp,
+                                                refractionAmount = 26.dp,
+                                                borderWidth = 1.0.dp,
+                                                borderAlpha = if (isDark) 0.65f else 0.88f,
+                                                modifier = Modifier.shadow(
+                                                    elevation = if (isDark) 8.dp else 6.dp,
+                                                    shape = CircleShape,
+                                                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                                                    spotColor = Color.Black.copy(alpha = 0.22f)
+                                                )
+                                            ) {
+                                                if (primaryPlayTarget.isPlayed) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(23.dp)
+                                                            .clip(CircleShape)
+                                                            .border(1.8.dp, Color(0xFF22C55E), CircleShape),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = "取消已看",
+                                                            tint = Color(0xFF22C55E),
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.CheckCircle,
+                                                        contentDescription = "标记已看",
+                                                        tint = secondaryBtnIconTint,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (isSeriesEpisodeTarget) {
+                                                val targetEpNum = primaryPlayTarget.episodeNumber
+                                                val batchIds = remember(episodes, primaryPlayTarget.id) {
+                                                    com.prism.player.core.player.EpisodePlayedBatchLogic
+                                                        .episodesUpToTarget(episodes.map { it.id to it.episodeNumber }, primaryPlayTarget.id)
+                                                        .toSet()
+                                                }
+                                                val batchTargets = remember(episodes, batchIds, primaryPlayTarget) {
+                                                    val matched = episodes.filter { it.id in batchIds }
+                                                    if (matched.isNotEmpty()) matched else listOf(primaryPlayTarget)
+                                                }
+                                                val epTitle = targetEpNum?.let { "第 $it 集" } ?: "当前集"
+                                                val batchLabel = targetEpNum?.let { "截至第 $it 集均标为已观看" } ?: "截至当前集均标为已观看"
+                                                val batchRangeText = targetEpNum?.let { "第 1–$it 集（共 ${batchTargets.size} 集）" } ?: "共 ${batchTargets.size} 集"
+                                                LiquidGlassAnchoredMenuPopup(
+                                                    expanded = showPlayedMenuTab,
+                                                    onDismissRequest = { showPlayedMenuTab = false },
+                                                    transformOrigin = TransformOrigin(0.92f, 0f),
+                                                    alignment = Alignment.TopEnd,
+                                                    offset = IntOffset(0, with(density) { 54.dp.roundToPx() }),
+                                                    backdrop = detailBgBackdrop,
+                                                    width = 216.dp
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .liquidMenuRow {
+                                                                showPlayedMenuTab = false
+                                                                onSetItemsPlayed(listOf(primaryPlayTarget), false)
+                                                                android.widget.Toast.makeText(context, "已标记${epTitle}为未观看", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text("标记为未观看", color = textPrimary, fontSize = 13.5.sp)
+                                                        if (!primaryPlayTarget.isPlayed) {
+                                                            Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .liquidMenuRow {
+                                                                showPlayedMenuTab = false
+                                                                onSetItemsPlayed(listOf(primaryPlayTarget), true)
+                                                                android.widget.Toast.makeText(context, "已标记${epTitle}为已观看", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text("标记为已观看", color = textPrimary, fontSize = 13.5.sp)
+                                                        if (primaryPlayTarget.isPlayed) {
+                                                            Icon(Icons.Rounded.Check, null, tint = Color(0xFF22C55E), modifier = Modifier.size(18.dp))
+                                                        }
+                                                    }
+                                                    HorizontalDivider(color = textPrimary.copy(alpha = 0.08f))
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .liquidMenuRow {
+                                                                showPlayedMenuTab = false
+                                                                onSetItemsPlayed(batchTargets, true)
+                                                                android.widget.Toast.makeText(context, "已标记${batchRangeText}为已观看", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Text(batchLabel, color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                                        Text("共 ${batchTargets.size} 集", color = textSecondary, fontSize = 11.sp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (item.overview.isNotBlank()) {
+                                        Text(
+                                            text = item.overview,
+                                            color = textPrimary.copy(alpha = 0.80f),
+                                            fontSize = 13.sp,
+                                            lineHeight = 20.sp,
+                                            maxLines = if (synopsisExpanded) 24 else 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .widthIn(max = 760.dp)
+                                                .fillMaxWidth()
+                                                .animateContentSize()
+                                                .clickable { synopsisExpanded = !synopsisExpanded }
+                                                .padding(top = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -984,7 +1405,7 @@ fun MediaDetailScreen(
                                         textPrimary = textPrimary,
                                         textSecondary = textSecondary,
                                         extraRatings = effectiveExtraRatings,
-                                        allowMdbFallback = false,
+                                        allowMdbFallback = true,
                                         onOpenUrl = openUrl
                                     )
                                 }
@@ -1038,8 +1459,17 @@ fun MediaDetailScreen(
 
                             Spacer(modifier = Modifier.height(4.dp))
 
-                            Row(
+                            val detailAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
+                            Box(
                                 modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                            Row(
+                                modifier = if (detailAdaptive.isTabletActive) {
+                                    Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                },
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1289,22 +1719,33 @@ fun MediaDetailScreen(
                                 }
 
                             }
+                            }
                         }
 
                         if (item.overview.isNotBlank()) {
-                            Text(
-                                text = item.overview,
-                                color = textPrimary.copy(alpha = 0.80f),
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
-                                maxLines = if (synopsisExpanded) 24 else 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateContentSize()
-                                    .clickable { synopsisExpanded = !synopsisExpanded }
-                                    .padding(horizontal = 22.dp, vertical = 10.dp)
-                            )
+                            val overviewAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = item.overview,
+                                    color = textPrimary.copy(alpha = 0.80f),
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp,
+                                    maxLines = if (synopsisExpanded) 24 else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = (if (overviewAdaptive.isTabletActive) {
+                                        Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    })
+                                        .animateContentSize()
+                                        .clickable { synopsisExpanded = !synopsisExpanded }
+                                        .padding(horizontal = 22.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
                         }
                     }
                 }
@@ -2904,6 +3345,7 @@ internal fun MinimalRatingsLine(
     textSecondary: Color,
     extraRatings: Map<String, Double> = emptyMap(),
     allowMdbFallback: Boolean = true,
+    alignStart: Boolean = false,
     onOpenUrl: (String) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -2958,9 +3400,12 @@ internal fun MinimalRatingsLine(
     val dense = entries.size >= 6
     val itemGap = if (dense) 6.dp else 9.dp
     val scoreFont = if (dense) 11.sp else 12.sp
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = if (alignStart) Modifier else Modifier.fillMaxWidth(),
+        contentAlignment = if (alignStart) Alignment.CenterStart else Alignment.Center
+    ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(itemGap, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(itemGap, if (alignStart) Alignment.Start else Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {

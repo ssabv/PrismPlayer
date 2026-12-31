@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -36,7 +37,8 @@ data class RatingBundle(
 
 object RatingProvider {
     // 海报角标并发额度（与详情评分互不阻塞）
-    private val posterSlots = kotlinx.coroutines.sync.Semaphore(3)
+    private val posterSlots = kotlinx.coroutines.sync.Semaphore(2)
+    private val activePriorityDoubanCount = java.util.concurrent.atomic.AtomicInteger(0)
     private const val BADGE_POSITIVE_TTL_MS = 24L * 60 * 60 * 1000L
     private const val BADGE_NEGATIVE_TTL_MS = 3L * 60 * 1000L
     private const val BADGE_DISK_TTL_MS = 24L * 60 * 60 * 1000L
@@ -73,6 +75,13 @@ object RatingProvider {
         ?: kotlinx.coroutines.flow.MutableStateFlow<RatingBundle?>(null).also { updates.put(key, it) }
 
     fun ratingUpdates(item: MediaItem): kotlinx.coroutines.flow.StateFlow<RatingBundle?> = signal(detailKey(item))
+
+    @Synchronized
+    fun clearDetailCache() {
+        detailCache.evictAll()
+        badgeCache.evictAll()
+        MdbRatings.resetTransientState()
+    }
 
     private fun legacyKey(item: MediaItem): String {
         val p = item.providerIds
@@ -267,7 +276,13 @@ object RatingProvider {
             val live = withContext(Dispatchers.IO) {
                 coroutineScope {
                     val doubanJob = if (settings.showDoubanRating) async {
-                        runCatching { queryDoubanCached(appContext, item).first }.getOrNull()
+                        // 首页大图/详情页正在查豆瓣时，海报角标礼让一下再发请求，避免抢占限流额度
+                        var waited = 0L
+                        while (activePriorityDoubanCount.get() > 0 && waited < 1500L) {
+                            kotlinx.coroutines.delay(120L)
+                            waited += 120L
+                        }
+                        runCatching { queryDoubanCached(appContext, item, highPriority = false).first }.getOrNull()
                     } else null
                     val tmdbJob = if (canTmdb) async {
                         runCatching { tmdbScoreCached(tmdbType, tmdbId!!, settings.tmdbApiKey) }.getOrNull()
@@ -290,7 +305,10 @@ object RatingProvider {
             }
             // 网络请求失败时不把已缓存的好分数抹成 null，继续沿用磁盘旧值（stale-while-revalidate）。
             val fallback = disk?.second ?: cachedBundle(appContext, item)?.let { posterBest(it.second, settings) }
-            badgeCache.put(key, now to fallback)
+            // 仅在非豆瓣全局冷却期才写入空结果缓存，避免被限流连累的片子在冷却结束后仍长时间不重试
+            if (fallback != null || System.currentTimeMillis() >= globalDoubanCooldownUntilMs) {
+                badgeCache.put(key, now to fallback)
+            }
             return fallback
         } finally { posterSlots.release() }
     }
@@ -325,6 +343,8 @@ object RatingProvider {
 
     @Volatile private var sessionCookie = ""
     @Volatile private var cookieLoaded = false
+    private val _cookieVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val cookieVersion: kotlinx.coroutines.flow.StateFlow<Int> = _cookieVersion
     private fun ensureCookieLoaded(context: android.content.Context) {
         if (cookieLoaded) return
         cookieLoaded = true
@@ -337,23 +357,33 @@ object RatingProvider {
         }
     }
     fun setDoubanCookie(value: String, context: android.content.Context? = null) {
-        val raw = value.replace("\r", "").replace("\n", "").trim()
+        val raw = value.replace("\r", "").replace("\n", "").replace("\t", " ").trim()
             .replaceFirst(Regex("^Cookie\\s*:\\s*", RegexOption.IGNORE_CASE), "")
             .trim()
-        val clean = raw.takeIf { it.length <= 8192 && it.all { c -> c.code in 32..126 } }.orEmpty()
+        val clean = if (raw.isBlank()) {
+            ""
+        } else {
+            raw.split(';')
+                .mapNotNull { part ->
+                    val seg = part.filter { c -> c.code in 32..126 }.trim()
+                    seg.takeIf { it.isNotEmpty() }
+                }
+                .joinToString("; ")
+                .take(16384)
+        }
         sessionCookie = clean
         cookieLoaded = true
+        cookieCooldownUntilMs = 0L
+        globalDoubanCooldownUntilMs = 0L
+        consecutiveDoubanBlocks = 0
+        doubanMissCache.evictAll()
         context?.applicationContext?.let { appCtx ->
             appCtx.getSharedPreferences("prism_douban_prefs", android.content.Context.MODE_PRIVATE)
                 .edit()
                 .putString("douban_cookie", clean)
                 .apply()
-            // Clear stale negative/old Douban caches so ratings re-fetch immediately with updated Cookie.
-            appCtx.getSharedPreferences("rating_cache_v2", android.content.Context.MODE_PRIVATE)
-                .edit()
-                .clear()
-                .apply()
         }
+        _cookieVersion.value = _cookieVersion.value + 1
     }
     fun hasCookie(context: android.content.Context? = null): Boolean {
         if (context != null) ensureCookieLoaded(context)
@@ -373,19 +403,43 @@ object RatingProvider {
         setDoubanCookie(value, context)
     }
 
-    suspend fun testDoubanConnection(context: android.content.Context): String = withContext(Dispatchers.IO) {
-        ensureCookieLoaded(context)
-        val directScore = runCatching { fetchDoubanScoreById("3001114", preferTv = false) }.getOrNull()
-        val searchHit = runCatching { queryDoubanRexxarSearch("沙丘", 2021, false) }.getOrNull()
-        val score = directScore ?: searchHit?.first
-        val mode = if (hasCookie(context)) "Cookie 模式" else "免 Cookie 公共接口"
-        when {
-            score != null -> "$mode 连通正常（沙丘 豆瓣 ${String.format(java.util.Locale.US, "%.1f", score)}）"
-            else -> "连接失败或被限流，请检查网络或更新 Cookie"
-        }
-    }
+    // 豆瓣限流保护：可取消协程 QPS 节流 + 403/418/429 熔断冷却 + Cookie 被拒自动回退免 Cookie 接口
+    private val doubanPaceMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastDoubanReqAtMs = 0L
+    @Volatile private var cookieCooldownUntilMs = 0L
+    @Volatile private var globalDoubanCooldownUntilMs = 0L
+    @Volatile private var consecutiveDoubanBlocks = 0
+    private val doubanMissCache = LruCache<String, Long>(300)
+    private const val DOUBAN_MISS_TTL_MS = 2L * 60 * 1000L
 
-    private val doubanClient = client.newBuilder().followRedirects(true).followSslRedirects(true)
+    private data class DoubanHttpResult(
+        val body: String? = null,
+        val httpCode: Int = 0,
+        val riskBlocked: Boolean = false,
+        val networkError: Boolean = false
+    )
+
+    private data class DoubanScoreFetchResult(
+        val score: Double? = null,
+        val confirmedNoScore: Boolean = false,
+        val blockedOrError: Boolean = false
+    )
+
+    private data class DoubanSearchResult(
+        val hit: Pair<Double, String>? = null,
+        val gotValidJson: Boolean = false,
+        val confirmedNoScore: Boolean = false,
+        val blockedOrError: Boolean = false
+    )
+
+    private data class DoubanQueryOutcome(
+        val score: Double? = null,
+        val url: String? = null,
+        val blockedOrError: Boolean = false
+    )
+
+    private val doubanAnonClient = client.newBuilder().followRedirects(true).followSslRedirects(true).build()
+    private val doubanCookieClient = client.newBuilder().followRedirects(true).followSslRedirects(true)
         .addInterceptor { chain ->
             val req = chain.request()
             val cookie = sessionCookie
@@ -393,6 +447,147 @@ object RatingProvider {
                 req.url.host in setOf("m.douban.com", "movie.douban.com", "www.douban.com")
             chain.proceed(if (attach) req.newBuilder().header("Cookie", cookie).build() else req)
         }.build()
+
+    private fun isDoubanRiskResponse(code: Int, finalUrl: String, body: String): Boolean {
+        if (code == 403 || code == 418 || code == 429) return true
+        if (finalUrl.contains("sec.douban.com", ignoreCase = true) ||
+            finalUrl.contains("accounts.douban.com", ignoreCase = true)) return true
+        if (body.length < 4096 && (
+                body.contains("sec.douban.com", ignoreCase = true) ||
+                body.contains("检测到有异常请求") ||
+                body.contains("禁止访问"))) return true
+        return false
+    }
+
+    private suspend fun paceDoubanRequest(withCookie: Boolean) {
+        val minGapMs = if (withCookie) 550L else 350L
+        doubanPaceMutex.withLock {
+            val now = System.currentTimeMillis()
+            val waitMs = (lastDoubanReqAtMs + minGapMs) - now
+            if (waitMs > 0L) {
+                kotlinx.coroutines.delay(waitMs)
+            }
+            lastDoubanReqAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private suspend fun executeDoubanHttp(req: Request, bypassGlobalCooldown: Boolean = false): DoubanHttpResult {
+        val now = System.currentTimeMillis()
+        if (!bypassGlobalCooldown && now < globalDoubanCooldownUntilMs) {
+            return DoubanHttpResult(riskBlocked = true)
+        }
+
+        val tryCookie = sessionCookie.isNotBlank() && now >= cookieCooldownUntilMs
+        if (tryCookie) {
+            paceDoubanRequest(withCookie = true)
+            val cookieOutcome = runCatching {
+                doubanCookieClient.newCall(req).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val body = resp.body?.string().orEmpty()
+                    Triple(resp.code, finalUrl, body)
+                }
+            }
+            val triple = cookieOutcome.getOrNull()
+            if (triple != null) {
+                val (code, finalUrl, body) = triple
+                if (code in 200..299 && !isDoubanRiskResponse(code, finalUrl, body)) {
+                    consecutiveDoubanBlocks = 0
+                    return DoubanHttpResult(body = body, httpCode = code)
+                }
+                if (isDoubanRiskResponse(code, finalUrl, body)) {
+                    // Cookie 触发风控/失效：自动冷却 10 分钟，并立刻降级走免 Cookie 公共接口重试
+                    cookieCooldownUntilMs = System.currentTimeMillis() + 10L * 60_000L
+                } else {
+                    return DoubanHttpResult(httpCode = code)
+                }
+            } else if (cookieOutcome.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                throw cookieOutcome.exceptionOrNull()!!
+            }
+        }
+
+        // 免 Cookie 公共接口（或 Cookie 被拒后的自动降级）
+        val anonNow = System.currentTimeMillis()
+        if (!bypassGlobalCooldown && anonNow < globalDoubanCooldownUntilMs) {
+            return DoubanHttpResult(riskBlocked = true)
+        }
+        paceDoubanRequest(withCookie = false)
+        val anonOutcome = runCatching {
+            doubanAnonClient.newCall(req).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                val body = resp.body?.string().orEmpty()
+                Triple(resp.code, finalUrl, body)
+            }
+        }
+        val anonTriple = anonOutcome.getOrNull()
+        if (anonTriple == null) {
+            val ex = anonOutcome.exceptionOrNull()
+            if (ex is kotlinx.coroutines.CancellationException) throw ex
+            return DoubanHttpResult(networkError = true)
+        }
+        val (code, finalUrl, body) = anonTriple
+        if (isDoubanRiskResponse(code, finalUrl, body)) {
+            consecutiveDoubanBlocks = (consecutiveDoubanBlocks + 1).coerceAtMost(4)
+            val backoffMs = when (consecutiveDoubanBlocks) {
+                1 -> 60_000L
+                2 -> 180_000L
+                else -> 600_000L
+            }
+            globalDoubanCooldownUntilMs = System.currentTimeMillis() + backoffMs
+            return DoubanHttpResult(httpCode = code, riskBlocked = true)
+        }
+        if (code in 200..299) {
+            consecutiveDoubanBlocks = 0
+            return DoubanHttpResult(body = body, httpCode = code)
+        }
+        return DoubanHttpResult(httpCode = code)
+    }
+
+    suspend fun testDoubanConnection(context: android.content.Context): String = withContext(Dispatchers.IO) {
+        ensureCookieLoaded(context)
+        val hadCookie = hasCookie(context)
+        val preNow = System.currentTimeMillis()
+        val prevGlobalSec = ((globalDoubanCooldownUntilMs - preNow) / 1000L).coerceAtLeast(0L)
+        // 手动测试时临时放行冷却以便验证当前实时状态
+        cookieCooldownUntilMs = 0L
+        globalDoubanCooldownUntilMs = 0L
+        val directRes = runCatching { fetchDoubanScoreById("3001114", preferTv = false, bypassCooldown = true) }.getOrNull()
+        val searchRes = runCatching { queryDoubanRexxarSearch("沙丘", 2021, preferTv = false, bypassCooldown = true) }.getOrNull()
+        val directScore = directRes?.score
+        val searchScore = searchRes?.hit?.first
+        val now = System.currentTimeMillis()
+        val cookieFallbackUsed = hadCookie && now < cookieCooldownUntilMs
+        val globalBlocked = now < globalDoubanCooldownUntilMs
+        val cooldownNote = if (prevGlobalSec > 0L) "（已解除原 ${prevGlobalSec}s 冷却）" else ""
+        fun fmt(v: Double) = String.format(java.util.Locale.US, "%.1f", v)
+        when {
+            directScore != null && searchScore != null && cookieFallbackUsed ->
+                "Cookie 触发风控已自动降级，免 Cookie 通道正常（直查 ${fmt(directScore)} / 搜索 ${fmt(searchScore)}）$cooldownNote"
+            directScore != null && searchScore != null -> {
+                val mode = if (hadCookie) "Cookie 模式" else "免 Cookie 公共接口"
+                "$mode 连通正常（沙丘直查 ${fmt(directScore)} / 搜索 ${fmt(searchScore)}）$cooldownNote"
+            }
+            directScore != null && searchScore == null -> {
+                val reason = when {
+                    globalBlocked -> {
+                        val sec = ((globalDoubanCooldownUntilMs - now) / 1000L).coerceAtLeast(1L)
+                        "搜索触发风控，冷却约 ${sec}s"
+                    }
+                    searchRes?.blockedOrError == true -> "搜索被限流或网络异常"
+                    else -> "搜索未返回匹配结果"
+                }
+                "直查正常（沙丘 ${fmt(directScore)}），但搜索接口受限（$reason），无豆瓣ID的影片可能暂不出分"
+            }
+            searchScore != null -> {
+                val mode = if (hadCookie && !cookieFallbackUsed) "Cookie 模式" else "免 Cookie 通道"
+                "$mode 搜索正常（沙丘 ${fmt(searchScore)}）$cooldownNote"
+            }
+            globalBlocked -> {
+                val sec = ((globalDoubanCooldownUntilMs - now) / 1000L).coerceAtLeast(1L)
+                "触发豆瓣风控，已自动进入保护冷却（约 ${sec}s 后恢复），请稍后再试"
+            }
+            else -> "连接失败或被限流，请检查网络或清除/更新 Cookie"
+        }
+    }
     @Volatile private var customTmdbBaseUrl: String = ""
     fun setTmdbBaseUrl(url: String) {
         customTmdbBaseUrl = url.trim()
@@ -400,7 +595,11 @@ object RatingProvider {
 
     private val tmdbCache = LruCache<String, Double>(160)
 
-    private fun queryDoubanCached(context: android.content.Context, item: MediaItem): Pair<Double?, String?> {
+    private suspend fun queryDoubanCached(
+        context: android.content.Context,
+        item: MediaItem,
+        highPriority: Boolean = true
+    ): Pair<Double?, String?> {
         ensureCookieLoaded(context)
         val pid = item.providerIds
         val cacheKey = "${pid.doubanId.orEmpty()}|${pid.imdbId.orEmpty()}|${item.name}|${item.year ?: 0}|${item.type}"
@@ -411,17 +610,27 @@ object RatingProvider {
         val cachedScore = cached?.optDouble("score", Double.NaN)?.takeIf { it > 0 && it <= 10 }
         val fallbackUrl = pid.doubanId?.takeIf { it.isNotBlank() }?.let { "https://movie.douban.com/subject/$it/" }
         val cachedUrl = cached?.optString("url")?.ifBlank { null } ?: fallbackUrl
-        val age = System.currentTimeMillis() - (cached?.optLong("time") ?: 0L)
+        val now = System.currentTimeMillis()
+        val age = now - (cached?.optLong("time") ?: 0L)
         if (cachedScore != null && age in 0L..DOUBAN_FRESH_MS) return cachedScore to cachedUrl
+        if (now < globalDoubanCooldownUntilMs) return cachedScore to cachedUrl
+        val missAt = doubanMissCache.get(key)
+        if (missAt != null && now - missAt in 0L..DOUBAN_MISS_TTL_MS) return cachedScore to cachedUrl
         val preferTv = when {
             item.type.equals("Series", true) -> true
             item.type.equals("Movie", true) -> false
             else -> null
         }
-        val live = runCatching { queryDoubanPublic(item.name, item.year, pid.doubanId, pid.imdbId, preferTv) }.getOrNull()
-        val liveScore = live?.first
-        val url = live?.takeIf { it.first != null }?.second ?: cachedUrl
+        if (highPriority) activePriorityDoubanCount.incrementAndGet()
+        val live = try {
+            queryDoubanPublic(item.name, item.year, pid.doubanId, pid.imdbId, preferTv)
+        } finally {
+            if (highPriority) activePriorityDoubanCount.decrementAndGet()
+        }
+        val liveScore = live.score
+        val url = live.takeIf { it.score != null }?.url ?: cachedUrl
         if (liveScore != null) {
+            doubanMissCache.remove(key)
             runCatching {
                 val editor = prefs.edit()
                 val keys = prefs.all.keys
@@ -429,6 +638,9 @@ object RatingProvider {
                 editor.putString(key, JSONObject().put("score", liveScore).put("url", url)
                     .put("time", System.currentTimeMillis()).toString()).apply()
             }
+        } else if (!live.blockedOrError && System.currentTimeMillis() >= globalDoubanCooldownUntilMs) {
+            // 仅当豆瓣正常返回且确实无匹配/暂无评分时才写入短时负缓存；被风控或网络波动连累时不拉黑
+            doubanMissCache.put(key, System.currentTimeMillis())
         }
         return (liveScore ?: cachedScore) to url
     }
@@ -482,11 +694,18 @@ object RatingProvider {
         val sem = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 6))
         withContext(Dispatchers.IO) {
             coroutineScope {
-                items.distinctBy { it.serverId to it.id }.forEach { target ->
+                items.distinctBy { it.serverId to it.id }.forEachIndexed { idx, target ->
                     launch {
                         sem.acquire()
                         try {
-                            fetchAllRatings(target, enableDouban, tmdbApiKey, mdbListApiKey, appContext)
+                            fetchAllRatings(
+                                item = target,
+                                enableDouban = enableDouban,
+                                tmdbApiKey = tmdbApiKey,
+                                mdbListApiKey = mdbListApiKey,
+                                context = appContext,
+                                highPriority = idx == 0
+                            )
                         } catch (cancel: kotlinx.coroutines.CancellationException) {
                             throw cancel
                         } catch (_: Exception) {
@@ -517,7 +736,8 @@ object RatingProvider {
         enableDouban: Boolean,
         tmdbApiKey: String,
         mdbListApiKey: String,
-        context: android.content.Context
+        context: android.content.Context,
+        highPriority: Boolean = true
     ): RatingBundle {
         val appContext = context.applicationContext
         val key = detailKey(item)
@@ -539,7 +759,7 @@ object RatingProvider {
         return withContext(Dispatchers.IO) {
             coroutineScope {
                 val doubanJob = if (enableDouban) async {
-                    runCatching { queryDoubanCached(appContext, item) }.getOrNull()?.also { res ->
+                    runCatching { queryDoubanCached(appContext, item, highPriority = highPriority) }.getOrNull()?.also { res ->
                         if (res.first != null) emitPartialScore(appContext, item, douban = res)
                     }
                 } else null
@@ -549,14 +769,14 @@ object RatingProvider {
                     }
                 } else null
                 val mdbJob = if (mdbListApiKey.isNotBlank()) backgroundScope.async {
-                    withTimeoutOrNull(4500L) {
+                    withTimeoutOrNull(10_000L) {
                         runCatching { MdbRatings.load(appContext, item, mdbListApiKey) }.getOrDefault(emptyMap())
                     }.orEmpty()
                 } else null
                 val doubanLive = runCatching { doubanJob?.await() }.getOrNull()
                 val tmdbLive = runCatching { tmdbJob?.await() }.getOrNull()
-                // MDBList 最多只等 350ms，超时就先用持久化旧值；它回来后再后台补写缓存，不拖慢豆瓣/TMDB 显示。
-                val mdbLive = runCatching { mdbJob?.let { withTimeoutOrNull(350L) { it.await() } } }.getOrNull().orEmpty()
+                // MDBList 最多只等 800ms，超时就先用持久化旧值；它回来后再后台补写缓存并推流刷新 UI。
+                val mdbLive = runCatching { mdbJob?.let { withTimeoutOrNull(800L) { it.await() } } }.getOrNull().orEmpty()
                 if (mdbJob != null && mdbLive.isEmpty()) {
                     backgroundScope.launch {
                         val late = runCatching { mdbJob.await() }.getOrNull().orEmpty()
@@ -589,202 +809,233 @@ object RatingProvider {
         }
     }
 
-    private fun fetchDoubanScoreById(subjectId: String, preferTv: Boolean?): Double? {
+    private suspend fun fetchDoubanScoreById(
+        subjectId: String,
+        preferTv: Boolean?,
+        bypassCooldown: Boolean = false
+    ): DoubanScoreFetchResult {
         val mobileUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val primaryType = if (preferTv == true) "tv" else "movie"
         val secondaryType = if (preferTv == true) "movie" else "tv"
         val endpoints = listOf(
             "https://m.douban.com/rexxar/api/v2/$primaryType/$subjectId",
-            "https://m.douban.com/rexxar/api/v2/$secondaryType/$subjectId",
-            "https://m.douban.com/rexxar/api/v2/subject/$subjectId"
+            "https://m.douban.com/rexxar/api/v2/$secondaryType/$subjectId"
         )
+        var hadBlockOrError = false
         for (url in endpoints) {
-            val score = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", mobileUa)
-                    .header("Referer", "https://m.douban.com/movie/subject/$subjectId/")
-                    .header("Accept", "application/json, text/plain, */*")
-                    .get()
-                    .build()
-                doubanClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    if (!body.trimStart().startsWith("{")) return@use null
-                    val o = JSONObject(body)
-                    o.optJSONObject("rating")?.optDouble("value", Double.NaN)?.takeIf { !it.isNaN() && it > 0.0 && it <= 10.0 }
-                }
-            }.getOrNull()
-            if (score != null) return score
-        }
-        // 免 Cookie 公开摘要接口兜底
-        val abstractScore = runCatching {
             val req = Request.Builder()
-                .url("https://movie.douban.com/j/subject_abstract?subject_id=$subjectId")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                .header("Referer", "https://movie.douban.com/")
+                .url(url)
+                .header("User-Agent", mobileUa)
+                .header("Referer", "https://m.douban.com/movie/subject/$subjectId/")
                 .header("Accept", "application/json, text/plain, */*")
                 .get()
                 .build()
-            doubanClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                com.prism.player.core.player.DoubanPublicLogic.parseSubjectAbstractRate(resp.body?.string())
+            val res = executeDoubanHttp(req, bypassCooldown)
+            if (res.riskBlocked || res.networkError) {
+                hadBlockOrError = true
+                if (!bypassCooldown && System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+                    return DoubanScoreFetchResult(blockedOrError = true)
+                }
+                continue
             }
-        }.getOrNull()
-        if (abstractScore != null) return abstractScore
-        // 网页端 JSON-LD / v:average 兜底
-        return runCatching {
-            val req = Request.Builder()
-                .url("https://movie.douban.com/subject/$subjectId/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                .header("Referer", "https://movie.douban.com/")
-                .get()
-                .build()
-            doubanClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val html = resp.body?.string().orEmpty()
-                val ldMatch = Regex(""""ratingValue"\s*:\s*"?([0-9]+\.[0-9]+)"?""").find(html)
-                val vMatch = ldMatch ?: Regex("""property="v:average"[^>]*>\s*([0-9]+\.[0-9]+)\s*<""").find(html)
-                vMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 && it <= 10.0 }
+            val body = res.body?.trim().orEmpty()
+            if (body.startsWith("{")) {
+                val o = runCatching { JSONObject(body) }.getOrNull()
+                if (o != null && (o.has("id") || o.has("rating"))) {
+                    val ratingObj = o.optJSONObject("rating")
+                    val score = ratingObj?.optDouble("value", Double.NaN)
+                        ?.takeIf { !it.isNaN() && it > 0.0 && it <= 10.0 }
+                    if (score != null) return DoubanScoreFetchResult(score = score)
+                    // 豆瓣已返回该条目详情且明确无评分（如暂无评分/评价人数不足），直接止损不再继续盲试兜底接口
+                    if (ratingObj != null) return DoubanScoreFetchResult(confirmedNoScore = true)
+                }
             }
-        }.getOrNull()
+        }
+        if (!bypassCooldown && System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+            return DoubanScoreFetchResult(blockedOrError = true)
+        }
+        // 公开摘要接口轻量兜底（仅当 rexxar 未能返回有效条目时才试一次）
+        val absReq = Request.Builder()
+            .url("https://movie.douban.com/j/subject_abstract?subject_id=$subjectId")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            .header("Referer", "https://movie.douban.com/")
+            .header("Accept", "application/json, text/plain, */*")
+            .get()
+            .build()
+        val absRes = executeDoubanHttp(absReq, bypassCooldown)
+        if (absRes.riskBlocked || absRes.networkError) {
+            return DoubanScoreFetchResult(blockedOrError = true)
+        }
+        val abstractScore = com.prism.player.core.player.DoubanPublicLogic.parseSubjectAbstractRate(absRes.body)
+        if (abstractScore != null) return DoubanScoreFetchResult(score = abstractScore)
+        return DoubanScoreFetchResult(blockedOrError = hadBlockOrError)
     }
 
-    private fun queryDoubanRexxarSearch(
+    private suspend fun queryDoubanRexxarSearch(
         query: String,
         year: Int?,
-        preferTv: Boolean?
-    ): Pair<Double?, String?>? {
+        preferTv: Boolean?,
+        bypassCooldown: Boolean = false
+    ): DoubanSearchResult {
         val mobileUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val endpoints = listOf(
             "https://m.douban.com/rexxar/api/v2/search/subjects?q=$q&start=0&count=8",
             "https://m.douban.com/rexxar/api/v2/search?q=$q&type=movie&start=0&count=8"
         )
+        var hadBlockOrError = false
         for (url in endpoints) {
-            val hit = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", mobileUa)
-                    .header("Referer", "https://m.douban.com/search/?query=$q")
-                    .header("Accept", "application/json, text/plain, */*")
-                    .get()
-                    .build()
-                doubanClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty().trim()
-                    if (!body.startsWith("{")) return@use null
-                    val root = JSONObject(body)
-                    val items = root.optJSONObject("subjects")?.optJSONArray("items")
-                        ?: root.optJSONArray("items")
-                        ?: return@use null
-                    val candidates = ArrayList<com.prism.player.core.player.DoubanPublicLogic.DoubanSearchCandidate>(items.length())
-                    for (i in 0 until items.length()) {
-                        val item = items.optJSONObject(i) ?: continue
-                        val target = item.optJSONObject("target") ?: continue
-                        val id = target.optString("id").ifBlank { item.optString("target_id") }.trim()
-                        if (id.isEmpty()) continue
-                        val targetType = item.optString("target_type").ifBlank { target.optString("type") }
-                        val typeName = item.optString("type_name")
-                        val ratingVal = target.optJSONObject("rating")?.optDouble("value", Double.NaN)
-                            ?.takeIf { !it.isNaN() && it > 0.0 && it <= 10.0 }
-                        candidates.add(
-                            com.prism.player.core.player.DoubanPublicLogic.DoubanSearchCandidate(
-                                id = id,
-                                title = target.optString("title"),
-                                year = target.optString("year").toIntOrNull(),
-                                targetType = targetType,
-                                typeName = typeName,
-                                inlineScore = ratingVal
-                            )
-                        )
-                    }
-                    val best = com.prism.player.core.player.DoubanPublicLogic.selectBestCandidate(
-                        candidates = candidates,
-                        query = query,
-                        year = year,
-                        preferTv = preferTv
-                    ) ?: return@use null
-                    val score = best.inlineScore ?: fetchDoubanScoreById(best.id, preferTv)
-                    if (score != null) score to "https://movie.douban.com/subject/${best.id}/" else null
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", mobileUa)
+                .header("Referer", "https://m.douban.com/search/?query=$q")
+                .header("Accept", "application/json, text/plain, */*")
+                .get()
+                .build()
+            val res = executeDoubanHttp(req, bypassCooldown)
+            if (res.riskBlocked || res.networkError) {
+                hadBlockOrError = true
+                if (!bypassCooldown && System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+                    return DoubanSearchResult(blockedOrError = true)
                 }
-            }.getOrNull()
-            if (hit != null) return hit
+                continue
+            }
+            val body = res.body?.trim().orEmpty()
+            if (!body.startsWith("{")) continue
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            val items = root.optJSONObject("subjects")?.optJSONArray("items")
+                ?: root.optJSONArray("items")
+                ?: continue
+            val candidates = ArrayList<com.prism.player.core.player.DoubanPublicLogic.DoubanSearchCandidate>(items.length())
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val target = item.optJSONObject("target") ?: continue
+                val id = target.optString("id").ifBlank { item.optString("target_id") }.trim()
+                if (id.isEmpty()) continue
+                val targetType = item.optString("target_type").ifBlank { target.optString("type") }
+                val typeName = item.optString("type_name")
+                val ratingVal = target.optJSONObject("rating")?.optDouble("value", Double.NaN)
+                    ?.takeIf { !it.isNaN() && it > 0.0 && it <= 10.0 }
+                candidates.add(
+                    com.prism.player.core.player.DoubanPublicLogic.DoubanSearchCandidate(
+                        id = id,
+                        title = target.optString("title"),
+                        year = target.optString("year").toIntOrNull(),
+                        targetType = targetType,
+                        typeName = typeName,
+                        inlineScore = ratingVal
+                    )
+                )
+            }
+            val best = com.prism.player.core.player.DoubanPublicLogic.selectBestCandidate(
+                candidates = candidates,
+                query = query,
+                year = year,
+                preferTv = preferTv
+            )
+            if (best != null) {
+                val inlineScore = best.inlineScore
+                if (inlineScore != null) {
+                    return DoubanSearchResult(
+                        hit = inlineScore to "https://movie.douban.com/subject/${best.id}/",
+                        gotValidJson = true
+                    )
+                }
+                val fetched = fetchDoubanScoreById(best.id, preferTv, bypassCooldown)
+                if (fetched.score != null) {
+                    return DoubanSearchResult(
+                        hit = fetched.score to "https://movie.douban.com/subject/${best.id}/",
+                        gotValidJson = true
+                    )
+                }
+                return DoubanSearchResult(
+                    gotValidJson = true,
+                    confirmedNoScore = fetched.confirmedNoScore,
+                    blockedOrError = fetched.blockedOrError
+                )
+            }
+            // 主搜索接口已正常返回 JSON（即使无匹配候选），直接止损不再重复打第二个雷同的 rexxar 接口
+            return DoubanSearchResult(gotValidJson = true, blockedOrError = hadBlockOrError)
         }
-        return null
+        return DoubanSearchResult(blockedOrError = hadBlockOrError)
     }
 
-    private fun queryDoubanPublic(
+    private suspend fun queryDoubanPublic(
         title: String,
         year: Int?,
         doubanId: String?,
         imdbId: String? = null,
         preferTv: Boolean? = null
-    ): Pair<Double?, String?> {
-        // 1) 已有豆瓣 ID：直接多路取分
+    ): DoubanQueryOutcome {
+        var hadBlockOrError = false
+
+        // 1) 已有豆瓣 ID：直接取分
         if (!doubanId.isNullOrBlank()) {
-            val score = fetchDoubanScoreById(doubanId.trim(), preferTv)
-            if (score != null) return score to "https://movie.douban.com/subject/${doubanId.trim()}/"
+            val idRes = fetchDoubanScoreById(doubanId.trim(), preferTv)
+            if (idRes.score != null) {
+                return DoubanQueryOutcome(idRes.score, "https://movie.douban.com/subject/${doubanId.trim()}/")
+            }
+            if (idRes.confirmedNoScore) return DoubanQueryOutcome(blockedOrError = false)
+            if (idRes.blockedOrError) hadBlockOrError = true
+            if (System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+                return DoubanQueryOutcome(blockedOrError = true)
+            }
         }
 
         val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-        // 2) 优先用 IMDb ID 精准检索豆瓣（rexxar 移动端搜索实测比 subject_suggest 更稳）
+        // 2) 优先用 IMDb ID 精准检索豆瓣（单次 rexxar 检索；若明确暂无评分或触发风控立即止损）
         val cleanImdb = imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) && it.length >= 6 }
         if (cleanImdb != null) {
-            queryDoubanRexxarSearch(cleanImdb, year, preferTv)?.let { return it }
-            val imdbHit = runCatching {
-                val req = Request.Builder()
-                    .url("https://movie.douban.com/j/subject_suggest?q=${URLEncoder.encode(cleanImdb, "UTF-8")}")
-                    .header("User-Agent", desktopUa)
-                    .header("Referer", "https://movie.douban.com/")
-                    .get()
-                    .build()
-                doubanClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty().trim()
-                    if (!body.startsWith("[")) return@use null
-                    val arr = JSONArray(body)
-                    if (arr.length() == 0) return@use null
-                    val first = arr.optJSONObject(0) ?: return@use null
-                    val id = first.optString("id").takeIf { it.isNotBlank() } ?: return@use null
-                    val url = first.optString("url").ifBlank { "https://movie.douban.com/subject/$id/" }
-                    id to url
-                }
-            }.getOrNull()
-            if (imdbHit != null) {
-                val score = fetchDoubanScoreById(imdbHit.first, preferTv)
-                if (score != null) return score to imdbHit.second
+            val imdbSearch = queryDoubanRexxarSearch(cleanImdb, year, preferTv)
+            imdbSearch.hit?.let { return DoubanQueryOutcome(it.first, it.second) }
+            if (imdbSearch.confirmedNoScore) return DoubanQueryOutcome(blockedOrError = false)
+            if (imdbSearch.blockedOrError) hadBlockOrError = true
+            if (System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+                return DoubanQueryOutcome(blockedOrError = true)
             }
         }
 
-        // 3) 片名检索（优先 rexxar search/weixin，失败回退 subject_suggest）
+        // 3) 片名检索（优先 rexxar，仅在 rexxar 未返回有效 JSON 时才回退一次 subject_suggest）
         val cleanedTitle = title.trim()
             .replace(Regex("""\s*[（(]\d{4}[）)]\s*$"""), "")
             .replace(Regex("""\s*(第[一二三四五六七八九十0-9]+季|Season\s*\d+|S\d+)\s*$""", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifBlank { title.trim() }
-        queryDoubanRexxarSearch(cleanedTitle, year, preferTv)?.let { return it }
-        return runCatching {
-            val q = URLEncoder.encode(cleanedTitle, "UTF-8")
-            val suggestReq = Request.Builder()
-                .url("https://movie.douban.com/j/subject_suggest?q=$q")
-                .header("User-Agent", desktopUa)
-                .header("Referer", "https://movie.douban.com/")
-                .get()
-                .build()
-            fun normalized(v: String) = v.lowercase().filter { it.isLetterOrDigit() }
-            val targetNorm = normalized(cleanedTitle)
-            if (targetNorm.isBlank()) return@runCatching null to null
+        val titleSearch = queryDoubanRexxarSearch(cleanedTitle, year, preferTv)
+        titleSearch.hit?.let { return DoubanQueryOutcome(it.first, it.second) }
+        if (titleSearch.confirmedNoScore) return DoubanQueryOutcome(blockedOrError = false)
+        if (titleSearch.blockedOrError) hadBlockOrError = true
+        if (System.currentTimeMillis() < globalDoubanCooldownUntilMs) {
+            return DoubanQueryOutcome(blockedOrError = true)
+        }
+        // rexxar 已经正常返回了搜索结果但无匹配时，不再盲打 subject_suggest 浪费额度
+        if (titleSearch.gotValidJson) {
+            return DoubanQueryOutcome(blockedOrError = hadBlockOrError)
+        }
 
-            var bestId: String? = null
-            var bestUrl: String? = null
-            var bestScore = Int.MIN_VALUE
-            doubanClient.newCall(suggestReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use
-                val body = resp.body?.string().orEmpty().trim()
-                if (!body.startsWith("[")) return@use
-                val arr = JSONArray(body)
+        val q = URLEncoder.encode(cleanedTitle, "UTF-8")
+        val suggestReq = Request.Builder()
+            .url("https://movie.douban.com/j/subject_suggest?q=$q")
+            .header("User-Agent", desktopUa)
+            .header("Referer", "https://movie.douban.com/")
+            .get()
+            .build()
+        fun normalized(v: String) = v.lowercase().filter { it.isLetterOrDigit() }
+        val targetNorm = normalized(cleanedTitle)
+        if (targetNorm.isBlank()) return DoubanQueryOutcome(blockedOrError = hadBlockOrError)
+
+        val suggestRes = executeDoubanHttp(suggestReq)
+        if (suggestRes.riskBlocked || suggestRes.networkError) {
+            return DoubanQueryOutcome(blockedOrError = true)
+        }
+        val body = suggestRes.body?.trim().orEmpty()
+        var bestId: String? = null
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+        if (body.startsWith("[")) {
+            val arr = runCatching { JSONArray(body) }.getOrNull()
+            if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
@@ -815,10 +1066,14 @@ object RatingProvider {
                     }
                 }
             }
-            val hitId = bestId ?: return@runCatching null to null
-            val score = fetchDoubanScoreById(hitId, preferTv)
-            score to bestUrl
-        }.getOrDefault(null to null)
+        }
+        val hitId = bestId ?: return DoubanQueryOutcome(blockedOrError = hadBlockOrError)
+        val fetched = fetchDoubanScoreById(hitId, preferTv)
+        return DoubanQueryOutcome(
+            score = fetched.score,
+            url = bestUrl,
+            blockedOrError = hadBlockOrError || fetched.blockedOrError
+        )
     }
 
     private fun queryTmdbScore(mediaType: String, tmdbId: String, apiKey: String): Double? {

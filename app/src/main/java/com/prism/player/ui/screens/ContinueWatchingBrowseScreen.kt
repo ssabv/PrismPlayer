@@ -212,7 +212,13 @@ fun ContinueWatchingBrowseScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(
+                        when {
+                            config.screenWidthDp >= 960 -> 4
+                            config.screenWidthDp >= 680 -> 3
+                            else -> 2
+                        }
+                    ),
                     modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = if (embedded) 112.dp else 28.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

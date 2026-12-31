@@ -94,6 +94,7 @@ data class PrismSettings(
     val enableLiquidGlass: Boolean = true,
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
+    val tabletMode: Boolean = false,
     val transitionDurationMs: Int = 380,
     // Home & Library
     val heroStyle: HeroStyle = HeroStyle.POSTER_PORTRAIT,
@@ -263,6 +264,7 @@ class PrismPreferences(context: Context) {
             put("enableLiquidGlass", s.enableLiquidGlass)
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
+            put("tabletMode", s.tabletMode)
             put("transitionDurationMs", s.transitionDurationMs)
             put("heroStyle", s.heroStyle.name)
             put("posterColumns", s.posterColumns)
@@ -402,6 +404,7 @@ class PrismPreferences(context: Context) {
             enableLiquidGlass = obj.optBoolean("enableLiquidGlass", cur.enableLiquidGlass),
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
+            tabletMode = obj.optBoolean("tabletMode", cur.tabletMode),
             transitionDurationMs = obj.optInt("transitionDurationMs", cur.transitionDurationMs).coerceIn(240, 650),
             heroStyle = enumOrDefault(obj.optString("heroStyle", cur.heroStyle.name), cur.heroStyle),
             posterColumns = obj.optInt("posterColumns", cur.posterColumns).coerceIn(2, 4),
@@ -528,7 +531,7 @@ class PrismPreferences(context: Context) {
             danmakuShowHeatmap = obj.optBoolean("danmakuShowHeatmap", cur.danmakuShowHeatmap),
             danmakuBlockKeywords = obj.optString("danmakuBlockKeywords", cur.danmakuBlockKeywords),
             danmakuConvertToSimplified = obj.optBoolean("danmakuConvertToSimplified", cur.danmakuConvertToSimplified),
-            mdbListApiKey = obj.optString("mdbListApiKey", cur.mdbListApiKey),
+            mdbListApiKey = (obj.optString("mdbListApiKey", "").ifBlank { obj.optString("mdb_list_key", cur.mdbListApiKey) }).trim(),
             tmdbApiKey = obj.optString("tmdbApiKey", cur.tmdbApiKey),
             tmdbApiBaseUrl = obj.optString("tmdbApiBaseUrl", cur.tmdbApiBaseUrl)
         )
@@ -575,6 +578,7 @@ class PrismPreferences(context: Context) {
             enableLiquidGlass = prefs.getBoolean("enable_liquid_glass", true),
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
+            tabletMode = prefs.getBoolean("tablet_mode", false),
             transitionDurationMs = prefs.getInt("transition_duration_ms", 380).coerceIn(240, 650),
             heroStyle = enumOrDefault(prefs.getString("hero_style", null), HeroStyle.POSTER_PORTRAIT),
             posterColumns = prefs.getInt("poster_columns", 3).coerceIn(2, 4),
@@ -747,6 +751,7 @@ class PrismPreferences(context: Context) {
             .putBoolean("enable_liquid_glass", s.enableLiquidGlass)
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
+            .putBoolean("tablet_mode", s.tabletMode)
             .putInt("transition_duration_ms", s.transitionDurationMs.coerceIn(240, 650))
             .putString("hero_style", s.heroStyle.name)
             .putInt("poster_columns", s.posterColumns.coerceIn(2, 4))

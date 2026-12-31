@@ -21,7 +21,8 @@ class HeroCaptions internal constructor(
     internal val title: CaptionSlot,
     internal val ratings: CaptionSlot,
     internal val metadata: CaptionSlot,
-    internal val overview: CaptionSlot
+    internal val overview: CaptionSlot,
+    internal val alignStart: Boolean = false
 )
 
 internal class CaptionSlot(val layer: GraphicsLayer) {
@@ -31,12 +32,12 @@ internal class CaptionSlot(val layer: GraphicsLayer) {
 }
 
 @Composable
-internal fun rememberHeroCaptions(itemKey: String?): HeroCaptions = key(itemKey) {
+internal fun rememberHeroCaptions(itemKey: String?, alignStart: Boolean = false): HeroCaptions = key(itemKey, alignStart) {
     val title = rememberGraphicsLayer()
     val ratings = rememberGraphicsLayer()
     val metadata = rememberGraphicsLayer()
     val overview = rememberGraphicsLayer()
-    remember { HeroCaptions(CaptionSlot(title), CaptionSlot(ratings), CaptionSlot(metadata), CaptionSlot(overview)) }
+    remember(alignStart) { HeroCaptions(CaptionSlot(title), CaptionSlot(ratings), CaptionSlot(metadata), CaptionSlot(overview), alignStart) }
 }
 
 internal fun Modifier.captureCaption(slot: CaptionSlot, visible: Boolean): Modifier =
@@ -70,7 +71,7 @@ internal fun FlyingCaptions(captions: HeroCaptions, progress: Float, flight: Flo
         val dest = if (secondary) null else slot.destination?.takeUnless { it.isEmpty }
         val end = dest?.center ?: source.center
         val scale = if (secondary || !allowScale) 1f else {
-            dest?.let { (it.height / source.height.coerceAtLeast(1f)).coerceIn(0.90f, 1.20f) } ?: fallbackScale
+            dest?.let { (it.height / source.height.coerceAtLeast(1f)).coerceIn(0.65f, 1.35f) } ?: fallbackScale
         }
         val fade = if (secondary) HeroTransitionMath.secondaryFade(progress)
             else 1f - HeroTransitionMath.captionReveal(progress)
@@ -80,14 +81,23 @@ internal fun FlyingCaptions(captions: HeroCaptions, progress: Float, flight: Flo
             alpha = fade
         }) {
             if (slot.layer.isReleased) return@Canvas
-            val offset = (end - source.center) * flight
             val zoom = 1f + (scale - 1f) * flight
             val lift = if (secondary) 10.dp.toPx() * (1f - fade) else 0f
-            val tx = if (zoom == 1f) kotlin.math.round(source.left + offset.x) else source.left + offset.x
-            val ty = if (zoom == 1f) kotlin.math.round(source.top + offset.y - lift) else source.top + offset.y - lift
+            val (tx, ty, pivot) = if (captions.alignStart && dest != null && !secondary) {
+                val dx = (dest.left - source.left) * flight
+                val dy = (dest.center.y - source.center.y) * flight
+                val x = if (zoom == 1f) kotlin.math.round(source.left + dx) else source.left + dx
+                val y = if (zoom == 1f) kotlin.math.round(source.top + dy - lift) else source.top + dy - lift
+                Triple(x, y, androidx.compose.ui.geometry.Offset(0f, source.height / 2f))
+            } else {
+                val offset = (end - source.center) * flight
+                val x = if (zoom == 1f) kotlin.math.round(source.left + offset.x) else source.left + offset.x
+                val y = if (zoom == 1f) kotlin.math.round(source.top + offset.y - lift) else source.top + offset.y - lift
+                Triple(x, y, source.center - source.topLeft)
+            }
             withTransform({
                 translate(tx, ty)
-                scale(zoom, zoom, source.center - source.topLeft)
+                scale(zoom, zoom, pivot)
             }) { drawLayer(slot.layer) }
         }
     }

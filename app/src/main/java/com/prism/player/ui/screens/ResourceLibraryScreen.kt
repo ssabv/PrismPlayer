@@ -460,8 +460,15 @@ fun ResourceLibraryScreen(
                 }
             } else {
                 item {
+                    val adaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val columns = if (maxWidth >= 324.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f) 2 else 1
+                        val columns = when {
+                            adaptive.tabletModeEnabled && maxWidth >= 960.dp -> 4
+                            adaptive.tabletModeEnabled && maxWidth >= 680.dp -> 3
+                            adaptive.tabletModeEnabled && maxWidth >= 460.dp -> 2
+                            maxWidth >= 324.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f -> 2
+                            else -> 1
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         filteredServers.chunked(columns).forEach { row ->
                             Row(
@@ -510,7 +517,7 @@ fun ResourceLibraryScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                if (row.size < columns) Spacer(modifier = Modifier.weight(1f))
+                                repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
                             }
                             }
                         }

@@ -815,6 +815,7 @@ fun ContinueWatchingScreen(
             }
         }
         if (section == 3) {
+            val continueAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
             PullToRefreshBox(
                 isRefreshing = isContinueRefreshing,
                 onRefresh = {
@@ -921,6 +922,27 @@ fun ContinueWatchingScreen(
                                                     fontSize = 12.sp,
                                                     modifier = Modifier.padding(start = 40.dp, bottom = 8.dp)
                                                 )
+                                            } else if (continueAdaptive.useSplitPane) {
+                                                srvItems.chunked(2).forEach { rowItems ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    ) {
+                                                        rowItems.forEach { item ->
+                                                            Box(modifier = Modifier.weight(1f)) {
+                                                                CompactContinueWatchingRow(
+                                                                    item = item,
+                                                                    serverLabel = null,
+                                                                    isDark = isDark,
+                                                                    textPrimary = textPrimary,
+                                                                    textSecondary = textSecondary,
+                                                                    onClick = { anchor -> onPlayMediaItem(item, anchor) }
+                                                                )
+                                                            }
+                                                        }
+                                                        if (rowItems.size < 2) Spacer(modifier = Modifier.weight(1f))
+                                                    }
+                                                }
                                             } else {
                                                 srvItems.forEach { item ->
                                                     CompactContinueWatchingRow(
@@ -984,15 +1006,38 @@ fun ContinueWatchingScreen(
                                 }
                             }
                         }
-                        items(aggregatedContinueItems, key = { "agg_${it.serverId}_${it.id}" }) { item ->
-                            CompactContinueWatchingRow(
-                                item = item,
-                                serverLabel = serverNameById[item.serverId],
-                                isDark = isDark,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                onClick = { anchor -> onPlayMediaItem(item, anchor) }
-                            )
+                        if (continueAdaptive.useSplitPane) {
+                            items(aggregatedContinueItems.chunked(2), key = { row -> "agg_row_" + row.joinToString("_") { "${it.serverId}_${it.id}" } }) { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            CompactContinueWatchingRow(
+                                                item = item,
+                                                serverLabel = serverNameById[item.serverId],
+                                                isDark = isDark,
+                                                textPrimary = textPrimary,
+                                                textSecondary = textSecondary,
+                                                onClick = { anchor -> onPlayMediaItem(item, anchor) }
+                                            )
+                                        }
+                                    }
+                                    if (rowItems.size < 2) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            items(aggregatedContinueItems, key = { "agg_${it.serverId}_${it.id}" }) { item ->
+                                CompactContinueWatchingRow(
+                                    item = item,
+                                    serverLabel = serverNameById[item.serverId],
+                                    isDark = isDark,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    onClick = { anchor -> onPlayMediaItem(item, anchor) }
+                                )
+                            }
                         }
                         if (localOnly.isNotEmpty()) {
                             item(key = "agg_local_hdr") {
@@ -1067,6 +1112,7 @@ fun ContinueWatchingScreen(
             },
             modifier = Modifier.fillMaxSize()
         ) {
+        val watchAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
         LazyColumn(
             state = pageList.also { list ->
                 androidx.compose.runtime.LaunchedEffect(section) { list.scrollToItem(0) }
@@ -1143,8 +1189,8 @@ fun ContinueWatchingScreen(
                         )
                     }
                 }
-                // 海报行第一张卡已提供管理入口，选中单剧或列表为空时才需要这里的入口。
-                if (calendarShows.isEmpty() || selectedShow != null) Row(
+                // 海报行第一张卡已提供管理入口，平板分栏或选中单剧/列表为空时直接在筛选栏提供管理订阅入口。
+                if (watchAdaptive.useSplitPane || calendarShows.isEmpty() || selectedShow != null) Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f))
@@ -1159,7 +1205,7 @@ fun ContinueWatchingScreen(
             }
         }
 
-        if (calendarShows.isNotEmpty()) item {
+        if (!watchAdaptive.useSplitPane && calendarShows.isNotEmpty()) item {
             val accent = textPrimary
             val posters = androidx.compose.foundation.lazy.rememberLazyListState()
             androidx.compose.runtime.LaunchedEffect(selectedShow?.seriesId) {
@@ -1324,6 +1370,499 @@ fun ContinueWatchingScreen(
                 }
             }
         }
+        if (watchAdaptive.useSplitPane) {
+            item(key = "calendar_tablet_split") {
+                val accent = if (isDark) Color(0xFFFF9085) else Color(0xFFB43143)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(390.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(cardSurface.copy(alpha = if (isDark) 0.58f else 0.72f))
+                            .border(0.6.dp, cardRimBrush, RoundedCornerShape(22.dp))
+                            .padding(14.dp)
+                    ) {
+            val accent = if (isDark) Color(0xFFFF9085) else Color(0xFFB43143)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (expanded) "本月追剧" else "本周追剧", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                LiquidGlassCapsuleButton(onClick = { selected = today.toEpochDay() }, backdrop = watchBgBackdrop) {
+                    Text("今天", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = textPrimary, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                val calModeChevron by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.82f, stiffness = 420f),
+                    label = "calModeChevron"
+                )
+                LiquidGlassCapsuleButton(onClick = {
+                    expanded = !expanded
+                    preferences.edit().putBoolean("month_$sectionKey", expanded).apply()
+                }, backdrop = watchBgBackdrop) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(if (expanded) "周历" else "月历", color = textPrimary, fontSize = 13.sp)
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = textPrimary.copy(alpha = 0.82f),
+                            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = calModeChevron }
+                        )
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+                .pointerInput(first, days, selected) {
+                    var distance = 0f
+                    detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                        if (kotlin.math.abs(distance) > 48.dp.toPx()) step(if (distance < 0) 1L else -1L)
+                    }) { change, dx -> change.consume(); distance += dx }
+                }.animateContentSize().padding(vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("‹", Modifier.clickable { step(-1) }.padding(horizontal = 16.dp, vertical = 6.dp), color = textPrimary, fontSize = 22.sp)
+                    Text("${date.year} 年 ${date.monthValue} 月", Modifier.weight(1f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold, color = textPrimary)
+                    Text("›", Modifier.clickable { step(1) }.padding(horizontal = 16.dp, vertical = 6.dp), color = textPrimary, fontSize = 22.sp)
+                }
+                Row {
+                    "一二三四五六日".forEach { label ->
+                        Box(Modifier.weight(1f).padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            Text("$label", fontSize = 11.sp, color = textSecondary)
+                        }
+                    }
+                }
+                repeat(days / 7) { row ->
+                    Row {
+                        repeat(7) { col ->
+                            val day = first.plusDays(row * 7L + col)
+                            val count = byDay[day.toString()].orEmpty().size
+                            val active = day == date
+                            val ink = when {
+                                active -> textPrimary
+                                day == today -> accent
+                                expanded && day.month != date.month -> textSecondary.copy(alpha = .55f)
+                                else -> textPrimary
+                            }
+                            Column(Modifier.weight(1f).padding(1.dp).clip(RoundedCornerShape(14.dp))
+                                .clickable { selected = day.toEpochDay() }.padding(vertical = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(Modifier.size(32.dp).then(if (active) Modifier.border(1.6.dp, textPrimary, CircleShape)
+                                    else Modifier), contentAlignment = Alignment.Center) {
+                                    Text("${day.dayOfMonth}", fontWeight = FontWeight.SemiBold, color = ink, fontSize = 16.sp)
+                                }
+                                val eps = byDay[day.toString()].orEmpty()
+                                val numbers = eps.mapNotNull { it.episodeNumber }.sorted()
+                                val hint = when {
+                                    count == 0 -> ""
+                                    selectedShow == null || numbers.size != count -> "${count}集"
+                                    count == 1 -> "第${numbers.first()}集"
+                                    numbers.last() - numbers.first() == count - 1 && eps.map { it.seasonNumber }.distinct().size == 1 ->
+                                        "${numbers.first()}–${numbers.last()}"
+                                    else -> "${count}集"
+                                }
+                                val dayIndicator = CalendarIndicatorLogic.resolveDayIndicator(
+                                    eps.map { it.isMissingEpisode to it.isPlayed }
+                                )
+                                val barColor = when {
+                                    dayIndicator == CalendarIndicatorLogic.CalendarDayIndicator.NONE -> Color.Transparent
+                                    active -> ink
+                                    dayIndicator == CalendarIndicatorLogic.CalendarDayIndicator.IN_LIBRARY_UNWATCHED -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+                                    dayIndicator == CalendarIndicatorLogic.CalendarDayIndicator.UPCOMING_ONLY -> if (isDark) Color(0xFFFFB36B) else Color(0xFFE07A2E)
+                                    else -> textSecondary.copy(alpha = 0.42f)
+                                }
+                                Box(Modifier.padding(vertical = 2.dp).size(18.dp, 3.dp).clip(CircleShape)
+                                    .background(barColor))
+                                Text(hint, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, color = if (active) ink else textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (calendarShows.isNotEmpty()) {
+                            val tabPosters = androidx.compose.foundation.lazy.rememberLazyListState()
+                            androidx.compose.runtime.LaunchedEffect(selectedShow?.seriesId) {
+                                if (selectedShow != null) tabPosters.animateScrollToItem(0)
+                            }
+                            androidx.compose.foundation.lazy.LazyRow(
+                                state = tabPosters,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (selectedShow != null) {
+                                    item(key = "tab_strip_all") {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp, 58.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(cardSurface)
+                                                .border(1.dp, textPrimary.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
+                                                .clickable { choose(null) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "全部剧集", tint = textPrimary, modifier = Modifier.size(15.dp))
+                                                Text("全部", color = textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                                items(calendarShows, key = { "tab_strip_${it.seriesId}" }) { show ->
+                                    val shape = RoundedCornerShape(10.dp)
+                                    val isSub = show.seriesId in subscribedIds
+                                    val borderColor by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (selectedShow == show) textPrimary else Color.Transparent,
+                                        animationSpec = androidx.compose.animation.core.tween(200),
+                                        label = "tabCalShowBorder"
+                                    )
+                                    Box(
+                                        Modifier.size(40.dp, 58.dp).clip(shape).background(cardSurface)
+                                            .border(2.dp, borderColor, shape)
+                                            .clickable { choose(show.seriesId) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val stripCandidates = remember(show.seriesPoster, show.primaryUrl, show.backdropUrl) {
+                                            com.prism.player.core.player.CalendarPosterLogic.resolvePosterCandidates(
+                                                epSeriesPoster = show.seriesPoster,
+                                                epPrimaryUrl = show.primaryUrl,
+                                                epBackdropUrl = show.backdropUrl,
+                                                showSeriesPoster = "",
+                                                showPrimaryUrl = "",
+                                                showBackdropUrl = ""
+                                            )
+                                        }
+                                        CalendarPosterThumb(
+                                            candidates = stripCandidates,
+                                            title = show.seriesName ?: show.name,
+                                            modifier = Modifier.fillMaxSize().padding(2.dp).clip(shape),
+                                            cornerRadius = 8.dp,
+                                            placeholderBg = cardSurface,
+                                            placeholderFg = textSecondary,
+                                            fallbackChars = 2,
+                                            fallbackFontSize = 11.sp
+                                        )
+                                        if (isSub) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(3.dp)
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+            Text("${date.monthValue} 月 ${date.dayOfMonth} 日  ·  " + (if (date == today) "今天  ·  " else "") + "${dayItems.size} 集",
+                Modifier.padding(top = 2.dp, bottom = 2.dp), color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (calendarKey.isBlank() || calendarHint.startsWith("TMDB 暂未匹配")) Text(calendarHint, Modifier.clickable(enabled = calendarKey.isNotBlank()) { retry++ }.padding(vertical = 6.dp), fontSize = 12.sp, color = textSecondary)
+            if (calendarFailed) {
+                Text("日历加载失败，点按重试", Modifier.clickable { retry++ }.padding(vertical = 12.dp),
+                    color = accent, fontSize = 13.sp)
+            } else if (dayItems.isEmpty()) Text(if (calendarItems == null) "正在读取媒体库…" else "这一天暂无已匹配的剧集",
+                Modifier.padding(vertical = 12.dp), color = textSecondary, fontSize = 13.sp)
+                        dayGroups.forEach { (grpKey, eps) ->
+                            androidx.compose.runtime.key("calendar_grp_${date}_${grpKey}") {
+            if (eps.size == 1) {
+                val ep = eps.first()
+                val behindCount = behindCountBySeries[ep.seriesId ?: ep.id] ?: 0
+                val showObj = calendarShows.firstOrNull { it.seriesId == ep.seriesId }
+                val epPosterUrl = ep.seriesPoster.ifBlank { ep.primaryUrl }
+                var epPosterBounds by remember(ep.id) { mutableStateOf<Rect?>(null) }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(cardSurface)
+                    .clickable {
+                        if (!ep.isMissingEpisode) {
+                            val anchor = epPosterBounds?.let {
+                                PlaybackSourceAnchor(
+                                    bounds = it,
+                                    isCard = true,
+                                    cornerRadiusDp = 9f,
+                                    surfaceColor = cardSurface,
+                                    contentColor = Color.White,
+                                    coverFlight = true,
+                                    imageUrl = epPosterUrl,
+                                    imageItemId = ep.seriesId ?: ep.id,
+                                    imageType = "primary",
+                                    imageTag = null,
+                                    imageSizeTier = "w360"
+                                )
+                            }
+                            onPlayMediaItem(ep, anchor)
+                        } else if (showObj != null) {
+                            val origin = epPosterBounds?.let {
+                                PosterOriginBounds.fromRect(it, cornerRadiusDp = 9f, imageUrl = epPosterUrl, scopeKey = "cal_row_${showObj.id}", transitionStyle = DetailTransitionStyle.IN_PLACE_EXPAND)
+                            }
+                            onOpenFavorite(showObj, origin)
+                        } else bellScheduleTarget = ep
+                    }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val epKnownShow = ep.seriesId?.let { allKnownShowsBySeriesId[it] } ?: showObj
+                    val epPosterCandidates = remember(ep.seriesPoster, ep.primaryUrl, ep.backdropUrl, epKnownShow?.seriesPoster, epKnownShow?.primaryUrl, epKnownShow?.backdropUrl) {
+                        com.prism.player.core.player.CalendarPosterLogic.resolvePosterCandidates(
+                            epSeriesPoster = ep.seriesPoster,
+                            epPrimaryUrl = ep.primaryUrl,
+                            epBackdropUrl = ep.backdropUrl,
+                            showSeriesPoster = epKnownShow?.seriesPoster.orEmpty(),
+                            showPrimaryUrl = epKnownShow?.primaryUrl.orEmpty(),
+                            showBackdropUrl = epKnownShow?.backdropUrl.orEmpty()
+                        )
+                    }
+                    CalendarPosterThumb(
+                        candidates = epPosterCandidates,
+                        title = ep.seriesName ?: ep.name,
+                        modifier = Modifier.size(48.dp, 68.dp)
+                            .onGloballyPositioned { if (it.isAttached) epPosterBounds = it.boundsInWindow() },
+                        cornerRadius = 9.dp,
+                        placeholderBg = textSecondary.copy(alpha = .12f),
+                        placeholderFg = textSecondary
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(ep.seriesName ?: ep.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = textPrimary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(
+                                if (calendarAllServers) serverNameById[ep.serverId] else null,
+                                ep.seasonNumber?.let { "第 $it 季" },
+                                ep.episodeNumber?.let { "第 $it 集" },
+                                ep.name.takeIf { ep.seriesName != null }
+                            ).joinToString(" · "),
+                            color = textSecondary, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (behindCount >= 2 && !ep.isPlayed) {
+                            Text(
+                                "可追 $behindCount 集",
+                                color = if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    val (stateText, badgeBg, badgeFg) = when {
+                        ep.isMissingEpisode -> Triple("待播出", textSecondary.copy(alpha = 0.12f), textSecondary)
+                        ep.isPlayed -> Triple("✓ 已看", textSecondary.copy(alpha = 0.10f), textSecondary)
+                        ep.playbackPositionTicks > 0 -> Triple("续播", (if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)).copy(alpha = 0.14f), if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D))
+                        else -> Triple("已入库", (if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)).copy(alpha = 0.12f), if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeBg)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(stateText, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = badgeFg)
+                    }
+                }
+            } else {
+                val head = eps.first()
+                val isExp = expandedDayGroups[grpKey] == true
+                val rangeSummary = com.prism.player.core.player.CalendarScheduleLogic
+                    .formatEpisodeRangeSummary(eps.map { it.seasonNumber to it.episodeNumber })
+                val inLibCount = eps.count { !it.isMissingEpisode }
+                val allPlayed = eps.all { it.isPlayed }
+                val statusLabel = when {
+                    allPlayed -> "已观看"
+                    inLibCount == eps.size -> "可播 ${eps.size}集"
+                    inLibCount > 0 -> "可播 $inLibCount/${eps.size}"
+                    else -> "未入库"
+                }
+                val grpPosterUrl = head.seriesPoster.ifBlank { head.primaryUrl }
+                var grpPosterBounds by remember(grpKey) { mutableStateOf<Rect?>(null) }
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(cardSurface)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { expandedDayGroups[grpKey] = !isExp }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val grpKnownShow = head.seriesId?.let { allKnownShowsBySeriesId[it] }
+                        val grpPosterCandidates = remember(head.seriesPoster, head.primaryUrl, head.backdropUrl, grpKnownShow?.seriesPoster, grpKnownShow?.primaryUrl, grpKnownShow?.backdropUrl) {
+                            com.prism.player.core.player.CalendarPosterLogic.resolvePosterCandidates(
+                                epSeriesPoster = head.seriesPoster,
+                                epPrimaryUrl = head.primaryUrl,
+                                epBackdropUrl = head.backdropUrl,
+                                showSeriesPoster = grpKnownShow?.seriesPoster.orEmpty(),
+                                showPrimaryUrl = grpKnownShow?.primaryUrl.orEmpty(),
+                                showBackdropUrl = grpKnownShow?.backdropUrl.orEmpty()
+                            )
+                        }
+                        CalendarPosterThumb(
+                            candidates = grpPosterCandidates,
+                            title = head.seriesName ?: head.name,
+                            modifier = Modifier.size(48.dp, 68.dp)
+                                .onGloballyPositioned { if (it.isAttached) grpPosterBounds = it.boundsInWindow() },
+                            cornerRadius = 9.dp,
+                            placeholderBg = textSecondary.copy(alpha = .12f),
+                            placeholderFg = textSecondary
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(head.seriesName ?: head.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = textPrimary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(rangeSummary, color = textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        PrismExpandChevronPill(expanded = isExp, label = statusLabel)
+                    }
+                    AnimatedVisibility(
+                        visible = isExp,
+                        enter = expandVertically(
+                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 420f)
+                        ) + fadeIn(androidx.compose.animation.core.tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = androidx.compose.animation.core.tween(200)
+                        ) + fadeOut(androidx.compose.animation.core.tween(140))
+                    ) {
+                        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                            HorizontalDivider(color = textPrimary.copy(alpha = 0.08f))
+                            eps.forEach { ep ->
+                                val st = when {
+                                    ep.isMissingEpisode -> "未入库"
+                                    ep.isPlayed -> "已观看"
+                                    ep.playbackPositionTicks > 0 -> "续播"
+                                    else -> "已入库"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !ep.isMissingEpisode) {
+                                            val anchor = grpPosterBounds?.let {
+                                                PlaybackSourceAnchor(
+                                                    bounds = it,
+                                                    isCard = true,
+                                                    cornerRadiusDp = 9f,
+                                                    surfaceColor = cardSurface,
+                                                    contentColor = Color.White,
+                                                    coverFlight = true,
+                                                    imageUrl = grpPosterUrl,
+                                                    imageItemId = ep.seriesId ?: ep.id,
+                                                    imageType = "primary",
+                                                    imageTag = null,
+                                                    imageSizeTier = "w360"
+                                                )
+                                            }
+                                            onPlayMediaItem(ep, anchor)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        ep.episodeNumber?.let { "第 $it 集" } ?: "单集",
+                                        color = textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.width(52.dp)
+                                    )
+                                    Text(
+                                        ep.name.takeIf { it.isNotBlank() && it != ep.seriesName } ?: "",
+                                        color = textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        st,
+                                        fontSize = 11.sp,
+                                        color = if (ep.isMissingEpisode || ep.isPlayed) textSecondary else (if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+                            }
+                        }
+                        if (selectedShow != null) {
+                            val showUpcoming = upcomingGroups.firstOrNull { (_, eps) ->
+                                eps.any { it.seriesId == selectedShow.seriesId }
+                            }
+                            if (showUpcoming != null) {
+                                val (nextDateStr, nextEps) = showUpcoming
+                                val ep = nextEps.first()
+                                val airDate = LocalDate.parse(nextDateStr)
+                                val daysAhead = airDate.toEpochDay() - today.toEpochDay()
+                                val rangePart = com.prism.player.core.player.CalendarScheduleLogic
+                                    .formatEpisodeRangeSummary(nextEps.map { it.seasonNumber to it.episodeNumber })
+                                val label = listOfNotNull(ep.seriesName ?: ep.name, rangePart).joinToString(" · ")
+                                val show = ep.seriesId?.let { allKnownShowsBySeriesId[it] } ?: selectedShow
+                                val upcomingPosterCandidates = remember(ep.seriesPoster, ep.primaryUrl, ep.backdropUrl, show.seriesPoster, show.primaryUrl, show.backdropUrl) {
+                                    com.prism.player.core.player.CalendarPosterLogic.resolvePosterCandidates(
+                                        epSeriesPoster = ep.seriesPoster,
+                                        epPrimaryUrl = ep.primaryUrl,
+                                        epBackdropUrl = ep.backdropUrl,
+                                        showSeriesPoster = show.seriesPoster,
+                                        showPrimaryUrl = show.primaryUrl,
+                                        showBackdropUrl = show.backdropUrl
+                                    )
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(cardSurface)
+                                        .border(.6.dp, cardRimBrush, RoundedCornerShape(20.dp))
+                                        .clickable { selected = airDate.toEpochDay() }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CalendarPosterThumb(
+                                        candidates = upcomingPosterCandidates,
+                                        title = ep.seriesName ?: ep.name,
+                                        modifier = Modifier.size(46.dp, 66.dp),
+                                        cornerRadius = 11.dp,
+                                        placeholderBg = textSecondary.copy(alpha = .14f),
+                                        placeholderFg = textSecondary
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            "${airDate.monthValue} 月 ${airDate.dayOfMonth} 日  ·  ${if (daysAhead <= 0L) "今天" else "$daysAhead 天后"}",
+                                            color = textPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
+                                        )
+                                        Text(label, color = textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    val isBellSub = ep.seriesId != null && ep.seriesId in subscribedIds
+                                    LiquidGlassCapsuleButton(
+                                        backdrop = watchBgBackdrop,
+                                        onClick = { bellScheduleTarget = show }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isBellSub) Icons.Rounded.NotificationsActive else Icons.Rounded.Notifications,
+                                            contentDescription = "订阅更新",
+                                            tint = if (isBellSub) (if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)) else textPrimary,
+                                            modifier = Modifier.padding(12.dp).size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         item {
             val accent = if (isDark) Color(0xFFFF9085) else Color(0xFFB43143)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1645,9 +2184,74 @@ fun ContinueWatchingScreen(
                 }
             }
         }
+
+        }
         if (upcomingGroups.isNotEmpty()) item {
             Text("即将更新", color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
+        if (watchAdaptive.useSplitPane) {
+            items(upcomingGroups.chunked(2), key = { row -> "next_row_" + row.joinToString("_") { it.second.first().seriesId ?: it.second.first().id } }) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    row.forEach { (dateStr, eps) ->
+                        Box(modifier = Modifier.weight(1f)) {
+            val ep = eps.first()
+            val airDate = LocalDate.parse(dateStr)
+            val rangePart = com.prism.player.core.player.CalendarScheduleLogic
+                .formatEpisodeRangeSummary(eps.map { it.seasonNumber to it.episodeNumber })
+            val label = listOfNotNull(ep.seriesName ?: ep.name, rangePart).joinToString(" · ")
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(cardSurface)
+                .border(.6.dp, cardRimBrush, RoundedCornerShape(20.dp))
+                .clickable { choose(ep.seriesId); selected = airDate.toEpochDay(); scope.launch { pageList.animateScrollToItem(0) } }
+                .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val show = ep.seriesId?.let { allKnownShowsBySeriesId[it] } ?: calendarShows.firstOrNull { it.seriesId == ep.seriesId }
+                val upcomingPosterCandidates = remember(ep.seriesPoster, ep.primaryUrl, ep.backdropUrl, show?.seriesPoster, show?.primaryUrl, show?.backdropUrl) {
+                    com.prism.player.core.player.CalendarPosterLogic.resolvePosterCandidates(
+                        epSeriesPoster = ep.seriesPoster,
+                        epPrimaryUrl = ep.primaryUrl,
+                        epBackdropUrl = ep.backdropUrl,
+                        showSeriesPoster = show?.seriesPoster.orEmpty(),
+                        showPrimaryUrl = show?.primaryUrl.orEmpty(),
+                        showBackdropUrl = show?.backdropUrl.orEmpty()
+                    )
+                }
+                CalendarPosterThumb(
+                    candidates = upcomingPosterCandidates,
+                    title = ep.seriesName ?: ep.name,
+                    modifier = Modifier.size(46.dp, 66.dp),
+                    cornerRadius = 11.dp,
+                    placeholderBg = textSecondary.copy(alpha = .14f),
+                    placeholderFg = textSecondary
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${airDate.monthValue} 月 ${airDate.dayOfMonth} 日  ·  ${airDate.toEpochDay() - today.toEpochDay()} 天后",
+                        color = textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(label, color = textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                val isBellSub = ep.seriesId != null && ep.seriesId in subscribedIds
+                LiquidGlassCapsuleButton(
+                    backdrop = watchBgBackdrop,
+                    onClick = { bellScheduleTarget = show ?: ep }
+                ) {
+                    Icon(
+                        imageVector = if (isBellSub) Icons.Rounded.NotificationsActive else Icons.Rounded.Notifications,
+                        contentDescription = "订阅更新",
+                        tint = if (isBellSub) (if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)) else textPrimary,
+                        modifier = Modifier.padding(12.dp).size(20.dp)
+                    )
+                }
+            }
+                        }
+                    }
+                    if (row.size < 2) Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        } else {
         items(upcomingGroups, key = { "next_${it.second.first().seriesId ?: it.second.first().id}" }) { (dateStr, eps) ->
             val ep = eps.first()
             val airDate = LocalDate.parse(dateStr)
@@ -1697,6 +2301,7 @@ fun ContinueWatchingScreen(
                     )
                 }
             }
+        }
         }
         } else if (section == 4) {
         // 升级版多彩观看统计看板

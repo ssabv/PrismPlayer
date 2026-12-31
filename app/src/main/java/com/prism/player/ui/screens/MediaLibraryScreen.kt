@@ -228,11 +228,17 @@ fun MediaLibraryScreen(
     var quickMenuOrigin by remember { mutableStateOf<PosterOriginBounds?>(null) }
     var quickMenuAnchorRect by remember { mutableStateOf<Rect?>(null) }
 
+    val homeAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
     val configuration = LocalConfiguration.current
     val screenWidthDp = configuration.screenWidthDp
     val screenHeightDp = configuration.screenHeightDp
-    val isWideHero = settings.heroStyle == com.prism.player.core.settings.HeroStyle.BACKDROP_WIDE
-    val rawHeroHeight = com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, isWideHero)
+    val isTabletLandscape = homeAdaptive.isTabletActive && homeAdaptive.isLandscape
+    val isWideHero = isTabletLandscape || settings.heroStyle == com.prism.player.core.settings.HeroStyle.BACKDROP_WIDE
+    val rawHeroHeight = if (isTabletLandscape) {
+        (screenHeightDp * 0.60f).dp.coerceIn(340.dp, 460.dp)
+    } else {
+        com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, isWideHero)
+    }
     val heroHeight = with(density) { rawHeroHeight.toPx().roundToInt().toDp() }
     val heroHeightPx = with(density) { heroHeight.toPx().coerceAtLeast(1f) }
 
@@ -250,6 +256,11 @@ fun MediaLibraryScreen(
 
     var pinnedHero by androidx.compose.runtime.saveable.rememberSaveable(activeServer?.id) { mutableStateOf<String?>(null) }
     val heroIdsKey = remember(serverHeroItems) { serverHeroItems.joinToString(",") { it.id } }
+    LaunchedEffect(activeServer?.id, virtualPageCount) {
+        if (pagerState.currentPage !in 0 until virtualPageCount) {
+            runCatching { pagerState.scrollToPage(0) }
+        }
+    }
     LaunchedEffect(heroIdsKey) {
         val index = serverHeroItems.indexOfFirst { it.id == pinnedHero }
         if (index >= 0 && !pagerState.isScrollInProgress) {
@@ -492,7 +503,7 @@ fun MediaLibraryScreen(
                 item {
                     var heroRect by remember { mutableStateOf<Rect?>(null) }
                     val curHeroItem = serverHeroItems.getOrNull(displayedHeroIdx)
-                    val captions = com.prism.player.ui.components.rememberHeroCaptions(curHeroItem?.id)
+                    val captions = com.prism.player.ui.components.rememberHeroCaptions(curHeroItem?.id, alignStart = isTabletLandscape)
                     val heroOverviews = remember(activeServer?.id) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
                     LaunchedEffect(curHeroItem?.id, curHeroItem?.overview, activeServer?.id) {
                         val server = activeServer ?: return@LaunchedEffect
@@ -646,7 +657,9 @@ fun MediaLibraryScreen(
                                                 .fillMaxSize()
                                                 .graphicsLayer {
                                                     // 只移动绘制层，点击区域始终属于当前分页。
-                                                    val delta = pagerState.getOffsetDistanceInPages(page).coerceIn(-1f, 1f)
+                                                    val delta = if (page in 0 until pagerState.pageCount) {
+                                                        runCatching { pagerState.getOffsetDistanceInPages(page) }.getOrDefault(0f).coerceIn(-1f, 1f)
+                                                    } else 0f
                                                     translationX = -delta * size.width
                                                     alpha = when {
                                                         delta <= -1f -> 0f
@@ -706,28 +719,46 @@ fun MediaLibraryScreen(
                                     .align(Alignment.TopCenter)
                                     .background(com.prism.player.ui.theme.HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
                             )
+                            if (isTabletLandscape) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                0.0f to ambientCanvas.copy(alpha = if (isDark) 0.56f else 0.44f),
+                                                0.48f to ambientCanvas.copy(alpha = if (isDark) 0.16f else 0.12f),
+                                                1.0f to Color.Transparent
+                                            )
+                                        )
+                                )
+                            }
 
                             if (curHeroItem != null) {
                                 androidx.compose.runtime.key(curHeroItem.serverId, curHeroItem.id) {
                                     val item = curHeroItem
                                     Column(
                                         modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .fillMaxWidth()
+                                            .align(if (isTabletLandscape) Alignment.BottomStart else Alignment.BottomCenter)
+                                            .then(if (isTabletLandscape) Modifier.widthIn(max = 560.dp).fillMaxWidth() else Modifier.fillMaxWidth())
                                             .graphicsLayer {
                                                 alpha = com.prism.player.core.player.HeroTransitionMath.pagerTextAlpha(
                                                     pagerState.currentPageOffsetFraction
                                                 )
                                             }
-                                            .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 14.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
+                                            .padding(
+                                                start = if (isTabletLandscape) 36.dp else 24.dp,
+                                                end = if (isTabletLandscape) 36.dp else 24.dp,
+                                                top = 12.dp,
+                                                bottom = if (isTabletLandscape) 30.dp else 14.dp
+                                            ),
+                                        horizontalAlignment = if (isTabletLandscape) Alignment.Start else Alignment.CenterHorizontally
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .captureCaption(captions.title, heroPosterVisible)
                                                 .height(82.dp),
-                                            contentAlignment = Alignment.BottomCenter
+                                            contentAlignment = if (isTabletLandscape) Alignment.CenterStart else Alignment.BottomCenter
                                         ) {
                                             if (!item.logoUrl.isNullOrBlank()) {
                                                 val logoRequest = remember(item.logoUrl, item.id, item.logoTag) {
@@ -750,9 +781,9 @@ fun MediaLibraryScreen(
                                                     Text(
                                                         text = item.name,
                                                         color = heroTextPrimary,
-                                                        fontSize = 24.sp,
+                                                        fontSize = if (isTabletLandscape) 28.sp else 24.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        textAlign = TextAlign.Center,
+                                                        textAlign = if (isTabletLandscape) TextAlign.Start else TextAlign.Center,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -761,8 +792,8 @@ fun MediaLibraryScreen(
                                                         painter = logoPainter,
                                                         contentDescription = item.name,
                                                         contentScale = ContentScale.Fit,
-                                                        modifier = Modifier
-                                                            .fillMaxWidth(0.82f).height(82.dp)
+                                                        alignment = if (isTabletLandscape) Alignment.CenterStart else Alignment.Center,
+                                                        modifier = (if (isTabletLandscape) Modifier.widthIn(max = 400.dp).fillMaxWidth().height(82.dp) else Modifier.fillMaxWidth(0.82f).height(82.dp))
                                                             .graphicsLayer { alpha = logoAlpha }
                                                     )
                                                 }
@@ -770,16 +801,16 @@ fun MediaLibraryScreen(
                                                 Text(
                                                     text = item.name,
                                                     color = heroTextPrimary,
-                                                    fontSize = 24.sp,
+                                                    fontSize = if (isTabletLandscape) 28.sp else 24.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    textAlign = TextAlign.Center,
+                                                    textAlign = if (isTabletLandscape) TextAlign.Start else TextAlign.Center,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.height(5.dp))
+                                        Spacer(modifier = Modifier.height(if (isTabletLandscape) 8.dp else 5.dp))
 
                                         val metaParts = buildList {
                                             item.year?.let { add("$it") }
@@ -791,7 +822,7 @@ fun MediaLibraryScreen(
                                                 .fillMaxWidth()
                                                 .captureCaption(captions.metadata, heroPosterVisible)
                                                 .heightIn(min = 18.dp),
-                                            contentAlignment = Alignment.Center
+                                            contentAlignment = if (isTabletLandscape) Alignment.CenterStart else Alignment.Center
                                         ) {
                                             if (metaParts.isNotEmpty()) {
                                                 Text(
@@ -854,12 +885,13 @@ fun MediaLibraryScreen(
                                                     .fillMaxWidth()
                                                     .height(22.dp)
                                                     .captureCaption(captions.ratings, heroPosterVisible),
-                                                contentAlignment = Alignment.Center
+                                                contentAlignment = if (isTabletLandscape) Alignment.CenterStart else Alignment.Center
                                             ) {
                                                 MinimalRatingsLine(
                                                     ratingItem, activeHeroBundle?.ratings, settings, heroTextPrimary, heroTextSecondary,
                                                     extraRatings = activeHeroBundle?.extra.orEmpty(),
-                                                    allowMdbFallback = false
+                                                    allowMdbFallback = false,
+                                                    alignStart = isTabletLandscape
                                                 ) { url ->
                                                     runCatching { handler.openUri(url) }
                                                 }
@@ -878,7 +910,7 @@ fun MediaLibraryScreen(
                                                 .fillMaxWidth()
                                                 .captureCaption(captions.overview, heroPosterVisible)
                                                 .height(with(density) { 34.sp.toDp() }.coerceAtLeast(34.dp)),
-                                            contentAlignment = Alignment.TopCenter
+                                            contentAlignment = if (isTabletLandscape) Alignment.TopStart else Alignment.TopCenter
                                         ) {
                                             if (shownOverview.isNotBlank()) {
                                                 Text(
@@ -886,15 +918,27 @@ fun MediaLibraryScreen(
                                                     color = heroTextOverview,
                                                     fontSize = 12.sp,
                                                     lineHeight = 16.5.sp,
-                                                    textAlign = TextAlign.Center,
+                                                    textAlign = if (isTabletLandscape) TextAlign.Start else TextAlign.Center,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.graphicsLayer { alpha = overviewAlpha }
                                                 )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Box(Modifier.graphicsLayer { alpha = if (heroPosterVisible) 1f else 0f }) {
+                                        if (!isTabletLandscape) {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Box(Modifier.graphicsLayer { alpha = if (heroPosterVisible) 1f else 0f }) {
+                                                SlimPagerDots(count = pageCount, current = displayedHeroIdx, isDark = isDark)
+                                            }
+                                        }
+                                    }
+                                    if (isTabletLandscape) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(end = 36.dp, bottom = 24.dp)
+                                                .graphicsLayer { alpha = if (heroPosterVisible) 1f else 0f }
+                                        ) {
                                             SlimPagerDots(count = pageCount, current = displayedHeroIdx, isDark = isDark)
                                         }
                                     }
@@ -1487,8 +1531,8 @@ fun MediaLibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidMenuRow {
-                                onSelectServer(s.id)
                                 showServerMenu = false
+                                onSelectServer(s.id)
                             }
                             .padding(horizontal = 13.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically

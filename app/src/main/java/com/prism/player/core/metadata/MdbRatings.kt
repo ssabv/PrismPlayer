@@ -4,7 +4,9 @@ import android.content.Context
 import com.prism.player.core.server.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -16,25 +18,59 @@ import java.util.concurrent.TimeUnit
 /** Personal API key. Only provider IDs are sent. Never cache request URLs or credentials. */
 internal object MdbRatings {
     private val client = OkHttpClient.Builder()
-        .followRedirects(false)
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .build()
     private val lock = Mutex()
+    private val networkPermits = Semaphore(4)
     private val failures = android.util.LruCache<String, Long>(100)
     private const val TTL = 48L * 60 * 60 * 1000
-    private var blockedUntil = 0L
-    private fun path(item: MediaItem): String? {
+    @Volatile private var blockedUntil = 0L
+
+    fun resetTransientState() {
+        blockedUntil = 0L
+        failures.evictAll()
+    }
+    private fun candidatePaths(item: MediaItem): List<String> {
         val type = when {
             item.type.equals("Series", true) -> "show"
             item.type.equals("Movie", true) -> "movie"
-            else -> return null
+            else -> return emptyList()
         }
         val ids = item.providerIds
-        ids.imdbId?.takeIf { it.matches(Regex("tt[0-9]+")) }?.let { return "imdb/$type/$it" }
-        ids.tmdbId?.takeIf { it.matches(Regex("[0-9]+")) }?.let { return "tmdb/$type/$it" }
-        return null
+        return buildList {
+            ids.imdbId?.trim()?.takeIf { it.matches(Regex("tt[0-9]+")) }?.let { add("imdb/$type/$it") }
+            ids.tmdbId?.trim()?.takeIf { it.matches(Regex("[0-9]+")) }?.let { add("tmdb/$type/$it") }
+        }
+    }
+
+    suspend fun testApiKey(key: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = key.trim()
+            require(trimmed.isNotEmpty()) { "请先填写 MDBList API Key" }
+            val url = "https://api.mdblist.com/imdb/movie/tt0133093".toHttpUrl().newBuilder()
+                .addQueryParameter("apikey", trimmed).build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "PrismPlayer/1.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val hint = when (resp.code) {
+                        401, 403 -> "密钥无效 (HTTP ${resp.code})"
+                        429 -> "今日额度已用尽 (HTTP 429)"
+                        else -> "HTTP ${resp.code}"
+                    }
+                    error(hint)
+                }
+                val arr = JSONObject(body).optJSONArray("ratings") ?: JSONArray()
+                decode(arr).size
+            }
+        }
     }
 
     private fun decode(array: JSONArray): Map<String, Double> = buildMap {
@@ -64,39 +100,63 @@ internal object MdbRatings {
     }
 
     suspend fun load(context: Context, item: MediaItem, key: String): Map<String, Double> {
-        val path = path(item) ?: return emptyMap()
-        if (key.isBlank()) return emptyMap()
+        val paths = candidatePaths(item)
+        if (paths.isEmpty() || key.isBlank()) return emptyMap()
         return withContext(Dispatchers.IO) {
-            lock.withLock {
-                val now = System.currentTimeMillis()
-                val prefs = context.getSharedPreferences("mdb_scores_v1", Context.MODE_PRIVATE)
-                val old = runCatching { JSONObject(prefs.getString(path, null) ?: "") }.getOrNull()
-                val fallback = old?.optJSONArray("ratings")?.let(::decode).orEmpty()
-                if ((old != null && now - old.optLong("at") in 0L..TTL) ||
-                    now < blockedUntil || now < (failures.get(path) ?: 0L)) return@withLock fallback
-                val url = "https://api.mdblist.com/$path".toHttpUrl().newBuilder().addQueryParameter("apikey", key.trim()).build()
-                try {
-                    client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                        if (resp.code == 429) blockedUntil = now + 15 * 60_000L
-                        if (resp.code == 401 || resp.code == 403) blockedUntil = now + 30_000L
-                        check(resp.isSuccessful)
-                        val array = JSONObject(resp.body?.string().orEmpty()).getJSONArray("ratings")
-                        val scores = decode(array)
-                        val edit = prefs.edit()
-                        if (old == null && prefs.all.size >= 500) prefs.all.keys.firstOrNull()?.let { edit.remove(it) }
-                        edit.putString(path, JSONObject().put("at", now).put("ratings", array).toString()).apply()
-                        scores
-                    }
-                } catch (_: java.io.IOException) {
-                    failures.put(path, now + 60_000L)
-                    fallback
-                } catch (_: org.json.JSONException) {
-                    failures.put(path, now + 60_000L)
-                    fallback
-                } catch (_: IllegalStateException) {
-                    failures.put(path, now + 30_000L)
-                    fallback
+            val prefs = context.applicationContext.getSharedPreferences("mdb_scores_v1", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val primaryPath = paths.first()
+            val (old, fallback, skipNetwork) = lock.withLock {
+                val cachedObj = paths.firstNotNullOfOrNull { p ->
+                    runCatching { JSONObject(prefs.getString(p, null) ?: "") }.getOrNull()
                 }
+                val cachedScores = cachedObj?.optJSONArray("ratings")?.let(::decode).orEmpty()
+                val fresh = cachedObj != null && cachedScores.isNotEmpty() && now - cachedObj.optLong("at") in 0L..TTL
+                val cooling = now < blockedUntil || now < (failures.get(primaryPath) ?: 0L)
+                Triple(cachedObj, cachedScores, fresh || cooling)
+            }
+            if (skipNetwork) return@withContext fallback
+            networkPermits.withPermit {
+                val reqNow = System.currentTimeMillis()
+                if (reqNow < blockedUntil || reqNow < (failures.get(primaryPath) ?: 0L)) return@withPermit fallback
+                for (path in paths) {
+                    val url = "https://api.mdblist.com/$path".toHttpUrl().newBuilder()
+                        .addQueryParameter("apikey", key.trim()).build()
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "PrismPlayer/1.0")
+                        .build()
+                    try {
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.code == 429) {
+                                blockedUntil = reqNow + 15 * 60_000L
+                                return@withPermit fallback
+                            }
+                            if (resp.code == 401 || resp.code == 403) {
+                                blockedUntil = reqNow + 30_000L
+                                return@withPermit fallback
+                            }
+                            if (!resp.isSuccessful) return@use
+                            val array = JSONObject(resp.body?.string().orEmpty()).optJSONArray("ratings") ?: JSONArray()
+                            val scores = decode(array)
+                            if (scores.isNotEmpty()) {
+                                lock.withLock {
+                                    val edit = prefs.edit()
+                                    if (old == null && prefs.all.size >= 500) prefs.all.keys.firstOrNull()?.let { edit.remove(it) }
+                                    edit.putString(path, JSONObject().put("at", reqNow).put("ratings", array).toString()).apply()
+                                }
+                                return@withPermit scores
+                            }
+                        }
+                    } catch (_: java.io.IOException) {
+                        failures.put(primaryPath, reqNow + 20_000L)
+                        return@withPermit fallback
+                    } catch (_: org.json.JSONException) {
+                        // Try next candidate path if available
+                    }
+                }
+                fallback
             }
         }
     }

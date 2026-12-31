@@ -1070,14 +1070,21 @@ internal fun PlaybackTransition(
         }
     }
 
+    val tabletModeEnabled = com.prism.player.ui.theme.LocalTabletModeEnabled.current
     LaunchedEffect(flight.id) {
         val savedRotationAnim = setWindowRotationJumpcut(activity)
         var finishedCleanly = false
         try {
+            val isTabletDevice = tabletModeEnabled
             val expandAnchor = flight.anchor
             val canUseRotate = flight.rotate90 && expandAnchor != null
+            val canDirectZoom = !flight.rotate90 &&
+                expandAnchor != null &&
+                expandAnchor.coverFlight &&
+                !activity.isInMultiWindowMode &&
+                !isInPipNow
             // 1. EXPANDING
-            if (canUseRotate) {
+            if (canUseRotate || canDirectZoom) {
                 flight.phase = PlaybackTransitionPhase.EXPANDING
                 flight.veilAlpha.snapTo(1f)
                 flight.progress.snapTo(0f)
@@ -1129,9 +1136,13 @@ internal fun PlaybackTransition(
                     // 2. WAITING_LANDSCAPE：等横屏尺寸生效后立即挂载 PlayerScreen，同图交接 3 帧 + 120ms，
                     // 加载海报与渐进模糊融出全部交给 PlayerScreen 内部承载，保证加载期间控件 100% 可呼出可交互。
                     flight.phase = PlaybackTransitionPhase.WAITING_LANDSCAPE
-                    activity.requestedOrientation = flight.targetOrientation
-                    withTimeoutOrNull(1000L) {
-                        snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
+                    if (canUseRotate) {
+                        activity.requestedOrientation = flight.targetOrientation
+                        withTimeoutOrNull(1000L) {
+                            snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
+                        }
+                    } else if (!isTabletDevice) {
+                        activity.requestedOrientation = flight.targetOrientation
                     }
                     if (!flight.cancelRequested || isInPipNow) {
                         if (!flight.playerMounted) {
@@ -1225,7 +1236,11 @@ internal fun PlaybackTransition(
                 latestUnmount()
             }
             setSystemBarsVisible(activity, visible = true)
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            if (isTabletDevice && !flight.rotate90) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
             if (flight.rotate90 && !activity.isInMultiWindowMode && !isInPipNow) {
                 withTimeoutOrNull(1200L) {
                     snapshotFlow { isPortraitNow to currentSize }
@@ -1248,7 +1263,16 @@ internal fun PlaybackTransition(
                 abs(currentSize.height - flight.portraitSize.height) <= 64 &&
                 anchor.bounds.isValidPlaybackAnchor(currentSize)
 
-            if (canReverse90) {
+            val canReverseDirectZoom = !flight.rotate90 &&
+                anchor != null &&
+                anchor.coverFlight &&
+                !activity.isInMultiWindowMode &&
+                !isInPipNow &&
+                abs(currentSize.width - flight.portraitSize.width) <= 64 &&
+                abs(currentSize.height - flight.portraitSize.height) <= 64 &&
+                anchor.bounds.isValidPlaybackAnchor(currentSize)
+
+            if (canReverse90 || canReverseDirectZoom) {
                 flight.veilAlpha.snapTo(1f)
                 flight.progress.snapTo(1f)
                 flight.progress.animateTo(
@@ -1265,8 +1289,10 @@ internal fun PlaybackTransition(
             }
 
             flight.capturedFrame = null
-            activity.requestedOrientation = if (flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            activity.requestedOrientation = if (!isTabletDevice && flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else if (isTabletDevice) {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             } else {
                 flight.previousOrientation
             }
@@ -1285,8 +1311,11 @@ internal fun PlaybackTransition(
                 // Cleanup must also run in an already cancelled composition.
                 flight.hideUnderlying = false
                 setSystemBarsVisible(activity, visible = true)
-                activity.requestedOrientation = if (flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                val isTabCleanup = tabletModeEnabled
+                activity.requestedOrientation = if (!isTabCleanup && flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
                     ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else if (isTabCleanup) {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 } else {
                     flight.previousOrientation
                 }
@@ -1362,7 +1391,7 @@ internal fun PlaybackTransition(
                 )
             }
             return@BoxWithConstraints
-        } else if (flight.rotate90 && anchor != null && anchor.coverFlight) {
+        } else if (anchor != null && anchor.coverFlight) {
             val p = flight.progress.value.coerceIn(0f, 1f)
             val va = flight.veilAlpha.value.coerceIn(0f, 1f)
             val exitFrame = flight.capturedFrame
@@ -1428,8 +1457,10 @@ internal fun PlaybackTransition(
                         val startOffsetY = src.center.y - screenHeightPx / 2f
                         val curOffsetX = lerp(startOffsetX, 0f, p)
                         val curOffsetY = lerp(startOffsetY, 0f, p)
-                        val curW = lerp(src.width, screenHeightPx, p)
-                        val curH = lerp(src.height, screenWidthPx, p)
+                        val targetW = if (flight.rotate90) screenHeightPx else screenWidthPx
+                        val targetH = if (flight.rotate90) screenWidthPx else screenHeightPx
+                        val curW = lerp(src.width, targetW, p)
+                        val curH = lerp(src.height, targetH, p)
                         val cornerDp = (anchor.cornerRadiusDp * (1f - smoothStep((p - .38f) / .62f))).dp
                         val coverDarkAlpha = if (isExpanding) p * 0.24f else 0f
                         val activeExitFrame = if (!isExpanding) exitFrame else null
@@ -1451,7 +1482,7 @@ internal fun PlaybackTransition(
                                 .graphicsLayer {
                                     translationX = curOffsetX
                                     translationY = curOffsetY
-                                    rotationZ = if (isExpanding) 90f * p else flight.collapseStartAngle * p
+                                    rotationZ = if (!flight.rotate90) 0f else if (isExpanding) 90f * p else flight.collapseStartAngle * p
                                     transformOrigin = TransformOrigin.Center
                                     alpha = cardAlpha
                                     shape = RoundedCornerShape(cornerDp)

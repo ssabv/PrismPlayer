@@ -162,6 +162,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.prism.player.ui.theme.LocalGlobalAmbientPalette
+import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
 
 enum class SettingsCategory(
     val title: String,
@@ -232,6 +233,7 @@ fun SettingsScreen(
     val dividerColor = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.06f)
     val settingsBgBackdrop = rememberLayerBackdrop()
 
+    val adaptive = rememberPrismAdaptiveInfo()
     var searchQuery by remember { mutableStateOf("") }
     var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
@@ -241,10 +243,15 @@ fun SettingsScreen(
             onConsumeInitialCategory()
         }
     }
+    LaunchedEffect(adaptive.useSplitPane) {
+        if (adaptive.useSplitPane && activeCategory == null) {
+            activeCategory = SettingsCategory.APPEARANCE
+        }
+    }
 
-    // 模块五：二级子页面打开时通知外层隐藏底部主导航栏
-    LaunchedEffect(activeCategory != null) {
-        onSubPageChanged(activeCategory != null)
+    // 模块五：仅手机单栏模式下二级子页面打开时通知外层隐藏底部主导航栏
+    LaunchedEffect(activeCategory != null, adaptive.useSplitPane) {
+        onSubPageChanged(!adaptive.useSplitPane && activeCategory != null)
     }
     DisposableEffect(Unit) {
         onDispose { onSubPageChanged(false) }
@@ -286,164 +293,283 @@ fun SettingsScreen(
         Box(modifier = Modifier.fillMaxSize().layerBackdrop(settingsBgBackdrop)) {
             Box(Modifier.fillMaxSize().background(if (isDark) Color(0xFF111216) else Color(0xFFF3F4F8)))
         }
-        // Level-1 Settings Directory
-        val directory = remember { com.prism.player.ui.components.PushParent() }
-        Box(Modifier.fillMaxSize().then(directory.modifier)) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Column {
-                    Text("设置", color = textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+        val groups = listOf(
+            "个性化" to filteredCategories.filter { it in listOf(SettingsCategory.APPEARANCE, SettingsCategory.MEDIA_BADGES, SettingsCategory.HOME_LIBRARY) },
+            "播放与观影" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_CONTROLS, SettingsCategory.SUBTITLE_AUDIO, SettingsCategory.SKIP_SEGMENTS, SettingsCategory.DANMAKU) },
+            "资源与存储" to filteredCategories.filter { it in listOf(SettingsCategory.AGGREGATION, SettingsCategory.CACHE_BACKUP) },
+            "高级" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_KERNEL, SettingsCategory.DIAGNOSTICS_LAB, SettingsCategory.ABOUT) }
+        ).filter { it.second.isNotEmpty() }
 
-            item {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索设置项（例如：弹幕、解码、缓存）", fontSize = 13.sp, color = textSecondary.copy(alpha = 0.7f)) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = textSecondary, modifier = Modifier.size(21.dp)) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, null, tint = textSecondary, modifier = Modifier.size(18.dp))
+        val directoryList: @Composable (Modifier, Boolean) -> Unit = { listMod, highlightSelected ->
+            LazyColumn(
+                modifier = listMod.statusBarsPadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (highlightSelected) 28.dp else 112.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Column {
+                        Text("设置", color = textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                item {
+                    if (highlightSelected) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 240.dp)
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(cardSurface)
+                                .border(0.8.dp, fieldBorderColor, CircleShape)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, null, tint = textSecondary, modifier = Modifier.size(18.dp))
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        "搜索设置项…",
+                                        fontSize = 12.5.sp,
+                                        color = textSecondary.copy(alpha = 0.7f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(color = textPrimary, fontSize = 13.sp),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(textPrimary),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "清除",
+                                    tint = textSecondary,
+                                    modifier = Modifier.size(16.dp).clickable { searchQuery = "" }
+                                )
                             }
                         }
-                    },
-                    singleLine = true,
-                    shape = CircleShape,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = textPrimary.copy(alpha = 0.35f),
-                        unfocusedBorderColor = fieldBorderColor,
-                        focusedContainerColor = cardSurface,
-                        unfocusedContainerColor = cardSurface
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            // iOS 3-group directory cards
-            val groups = listOf(
-                "个性化" to filteredCategories.filter { it in listOf(SettingsCategory.APPEARANCE, SettingsCategory.MEDIA_BADGES, SettingsCategory.HOME_LIBRARY) },
-                "播放与观影" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_CONTROLS, SettingsCategory.SUBTITLE_AUDIO, SettingsCategory.SKIP_SEGMENTS, SettingsCategory.DANMAKU) },
-                "资源与存储" to filteredCategories.filter { it in listOf(SettingsCategory.AGGREGATION, SettingsCategory.CACHE_BACKUP) },
-                "高级" to filteredCategories.filter { it in listOf(SettingsCategory.PLAYBACK_KERNEL, SettingsCategory.DIAGNOSTICS_LAB, SettingsCategory.ABOUT) }
-            ).filter { it.second.isNotEmpty() }
-
-            groups.forEach { (groupTitle, groupItems) ->
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = groupTitle,
-                            color = textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                    } else {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("搜索设置项（例如：弹幕、解码、缓存）", fontSize = 13.sp, color = textSecondary.copy(alpha = 0.7f)) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = textSecondary, modifier = Modifier.size(21.dp)) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, null, tint = textSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = CircleShape,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = textPrimary.copy(alpha = 0.35f),
+                                unfocusedBorderColor = fieldBorderColor,
+                                focusedContainerColor = cardSurface,
+                                unfocusedContainerColor = cardSurface
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(cardSurface)
-                                .border(0.55.dp, cardRimBrush, RoundedCornerShape(20.dp))
-                        ) {
-                        groupItems.forEachIndexed { idx, cat ->
-                            Row(
+                    }
+                }
+
+                groups.forEach { (groupTitle, groupItems) ->
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = groupTitle,
+                                color = textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                            )
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .clickable { activeCategory = cat }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(cardSurface)
+                                    .border(0.55.dp, cardRimBrush, RoundedCornerShape(20.dp))
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(androidx.compose.foundation.shape.CircleShape)
-                                        .background(cat.color),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(cat.icon, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                groupItems.forEachIndexed { idx, cat ->
+                                    val isSelectedSplit = highlightSelected && (activeCategory ?: SettingsCategory.APPEARANCE) == cat
+                                    val rowInner: @Composable () -> Unit = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cat.color),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(cat.icon, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = cat.title,
+                                                color = textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = if (isSelectedSplit) FontWeight.SemiBold else FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (!highlightSelected) {
+                                                Text(
+                                                    text = summaryFor(cat),
+                                                    color = textSecondary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(end = 4.dp)
+                                                )
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                    contentDescription = null,
+                                                    tint = textSecondary.copy(alpha = 0.65f),
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (isSelectedSplit) {
+                                        com.prism.player.ui.components.LiquidGlassCapsuleButton(
+                                            onClick = { activeCategory = cat },
+                                            backdrop = settingsBgBackdrop,
+                                            shape = RoundedCornerShape(16.dp),
+                                            tintColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.72f),
+                                            blurRadius = 10.dp,
+                                            refractionHeight = 6.dp,
+                                            refractionAmount = 10.dp,
+                                            borderWidth = 0.dp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isDark) Color.White.copy(alpha = 0.24f) else Color(0xFF9CA3AF).copy(alpha = 0.55f),
+                                                    shape = RoundedCornerShape(16.dp)
+                                                )
+                                        ) {
+                                            rowInner()
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .clickable { activeCategory = cat }
+                                        ) {
+                                            rowInner()
+                                        }
+                                    }
+                                    if (idx < groupItems.lastIndex) {
+                                        HorizontalDivider(
+                                            color = dividerColor,
+                                            modifier = Modifier.padding(start = 60.dp, end = 14.dp)
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = cat.title,
-                                    color = textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = summaryFor(cat),
-                                    color = textSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(end = 4.dp)
-                                )
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = textSecondary.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            if (idx < groupItems.lastIndex) {
-                                HorizontalDivider(
-                                    color = dividerColor,
-                                    modifier = Modifier.padding(start = 60.dp, end = 14.dp)
-                                )
                             }
                         }
                     }
-                    }
                 }
-            }
 
-            if (filteredCategories.isEmpty()) {
-                item {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
-                        Text("未找到匹配的设置项", color = textSecondary, fontSize = 13.sp)
+                if (filteredCategories.isEmpty()) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                            Text("未找到匹配的设置项", color = textSecondary, fontSize = 13.sp)
+                        }
                     }
                 }
             }
         }
 
-        // Level-2 Settings Sub-Page pushed horizontally from right to left
-        }
-        HorizontalPushHost(
-            parent = directory,
-            visible = activeCategory != null,
-            durationMs = settings.transitionDurationMs,
-            onDismissFinished = { activeCategory = null }
-        ) { requestClose ->
-            activeCategory?.let { cat ->
-                SettingsSubPage(
-                    category = cat,
-                    onCheckUpdate = onCheckUpdate,
-                    settings = settings,
-                    servers = servers,
-                    activeEngineType = activeEngineType,
-                    renderConfig = renderConfig,
-                    capabilities = capabilities,
-                    logs = logs,
-                    onBack = requestClose,
-                    onUpdateSettings = onUpdateSettings,
-                    onSelectEngine = onSelectEngine,
-                    onSelectEnginePreference = onSelectEnginePreference,
-                    onUpdateRenderConfig = onUpdateRenderConfig,
-                    onOpenSource = onOpenSource,
-                    onClearLogs = onClearLogs,
-                    onClearHomeCache = onClearHomeCache,
-                    onExportJson = onExportJson,
-                    onImportJson = onImportJson,
-                    onOpenDownloads = onOpenDownloads,
-                    context = context
+        if (adaptive.useSplitPane) {
+            // 平板宽屏双栏设置：左侧切分类，右侧直接修改（完全复用现有设置项）
+            val currentSplitCategory = activeCategory ?: SettingsCategory.APPEARANCE
+            Row(modifier = Modifier.fillMaxSize()) {
+                directoryList(Modifier.width(310.dp).fillMaxSize(), true)
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxSize()
+                        .background(dividerColor)
                 )
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    SettingsSubPage(
+                        category = currentSplitCategory,
+                        onCheckUpdate = onCheckUpdate,
+                        settings = settings,
+                        servers = servers,
+                        activeEngineType = activeEngineType,
+                        renderConfig = renderConfig,
+                        capabilities = capabilities,
+                        logs = logs,
+                        onBack = {},
+                        showBackButton = false,
+                        onUpdateSettings = onUpdateSettings,
+                        onSelectEngine = onSelectEngine,
+                        onSelectEnginePreference = onSelectEnginePreference,
+                        onUpdateRenderConfig = onUpdateRenderConfig,
+                        onOpenSource = onOpenSource,
+                        onClearLogs = onClearLogs,
+                        onClearHomeCache = onClearHomeCache,
+                        onExportJson = onExportJson,
+                        onImportJson = onImportJson,
+                        onOpenDownloads = onOpenDownloads,
+                        context = context
+                    )
+                }
+            }
+        } else {
+            // 手机单栏模式：保持原有一级目录 + 右进左出二级页体验
+            val directory = remember { com.prism.player.ui.components.PushParent() }
+            Box(Modifier.fillMaxSize().then(directory.modifier)) {
+                directoryList(Modifier.fillMaxSize(), false)
+            }
+            HorizontalPushHost(
+                parent = directory,
+                visible = activeCategory != null,
+                durationMs = settings.transitionDurationMs,
+                onDismissFinished = { activeCategory = null }
+            ) { requestClose ->
+                activeCategory?.let { cat ->
+                    SettingsSubPage(
+                        category = cat,
+                        onCheckUpdate = onCheckUpdate,
+                        settings = settings,
+                        servers = servers,
+                        activeEngineType = activeEngineType,
+                        renderConfig = renderConfig,
+                        capabilities = capabilities,
+                        logs = logs,
+                        onBack = requestClose,
+                        showBackButton = true,
+                        onUpdateSettings = onUpdateSettings,
+                        onSelectEngine = onSelectEngine,
+                        onSelectEnginePreference = onSelectEnginePreference,
+                        onUpdateRenderConfig = onUpdateRenderConfig,
+                        onOpenSource = onOpenSource,
+                        onClearLogs = onClearLogs,
+                        onClearHomeCache = onClearHomeCache,
+                        onExportJson = onExportJson,
+                        onImportJson = onImportJson,
+                        onOpenDownloads = onOpenDownloads,
+                        context = context
+                    )
+                }
             }
         }
     }
@@ -461,6 +587,7 @@ private fun SettingsSubPage(
     capabilities: EngineCapabilities,
     logs: List<EngineLogLine>,
     onBack: () -> Unit,
+    showBackButton: Boolean = true,
     onUpdateSettings: ((PrismSettings) -> PrismSettings) -> Unit,
     onSelectEngine: (EngineType) -> Unit,
     onSelectEnginePreference: (EnginePreference) -> Unit = { pref ->
@@ -507,12 +634,14 @@ private fun SettingsSubPage(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LiquidGlassCircleButton(
-                    onClick = { if (sourcesOpen) sourcesOpen = false else onBack() },
-                    backdrop = subBgBackdrop,
-                    size = 44.dp
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = textPrimary, modifier = Modifier.size(21.dp))
+                if (showBackButton || sourcesOpen) {
+                    LiquidGlassCircleButton(
+                        onClick = { if (sourcesOpen) sourcesOpen = false else onBack() },
+                        backdrop = subBgBackdrop,
+                        size = 44.dp
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = textPrimary, modifier = Modifier.size(21.dp))
+                    }
                 }
                 Text(if (sourcesOpen) "弹幕源与 API" else category.title, color = textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
@@ -538,6 +667,9 @@ private fun SettingsSubPage(
                         SettingsCard("主题与视觉") {
                             SettingDropdownRow("主题模式", "", settings.themeMode.label, AppThemeMode.entries.map { Triple(it,it.label,"") }) { mode ->
                                 onUpdateSettings { it.copy(themeMode = mode) }
+                            }
+                            SettingSwitchRow("平板模式", "开启横竖屏自由切换与宽屏排版（双栏设置、多列媒体库、追剧日历与详情页收窄优化）", settings.tabletMode) { v ->
+                                onUpdateSettings { it.copy(tabletMode = v) }
                             }
                             SettingSwitchRow("动态取色背景", "根据当前海报主色调渲染柔和的动态背景氛围", settings.enablePosterDiffusion) { v ->
                                 onUpdateSettings { it.copy(enablePosterDiffusion = v) }
@@ -940,8 +1072,9 @@ private fun SettingsSubPage(
                             val ratingLinks = androidx.compose.ui.platform.LocalUriHandler.current
                             val ratings = com.prism.player.core.metadata.RatingProvider
                             val doubanScope = rememberCoroutineScope()
-                            var cookieSaved by remember { mutableStateOf(ratings.hasCookie(context)) }
-                            var cookieLen by remember { mutableStateOf(ratings.cookieCharCount(context)) }
+                            val cookieVer by ratings.cookieVersion.collectAsState()
+                            val cookieSaved = remember(cookieVer) { ratings.hasCookie(context) }
+                            val cookieLen = remember(cookieVer) { ratings.cookieCharCount(context) }
                             var cookieOpen by remember { mutableStateOf(false) }
                             var cookieDraft by remember { mutableStateOf("") }
                             var doubanTestMsg by remember { mutableStateOf("") }
@@ -993,8 +1126,6 @@ private fun SettingsSubPage(
                                     if (cookieSaved) {
                                         GlassChip("清除 Cookie", false, {
                                             ratings.setDoubanCookie("", context)
-                                            cookieSaved = ratings.hasCookie(context)
-                                            cookieLen = ratings.cookieCharCount(context)
                                             cookieDraft = ""
                                             doubanTestMsg = "已清除豆瓣 Cookie"
                                         })
@@ -1023,11 +1154,10 @@ private fun SettingsSubPage(
                                             GlassChip("保存 Cookie", cookieDraft.isNotBlank(), {
                                                 if (cookieDraft.isNotBlank()) {
                                                     ratings.setDoubanCookie(cookieDraft, context)
-                                                    cookieSaved = ratings.hasCookie(context)
-                                                    cookieLen = ratings.cookieCharCount(context)
+                                                    val ok = ratings.hasCookie(context)
                                                     cookieDraft = ""
                                                     cookieOpen = false
-                                                    doubanTestMsg = if (cookieSaved) "Cookie 已保存并清空旧缓存" else "格式无效，请粘贴纯 ASCII Cookie"
+                                                    doubanTestMsg = if (ok) "Cookie 已保存并清空旧缓存" else "格式无效，请检查 Cookie 内容"
                                                 }
                                             })
                                             GlassChip("取消", false, { cookieDraft = ""; cookieOpen = false })
@@ -1139,7 +1269,31 @@ private fun SettingsSubPage(
                                     GlassChip(
                                         if (keyDraft.isNotEmpty() && keyDraft == settings.mdbListApiKey) "已保存" else "保存",
                                         keyDraft.isNotEmpty(),
-                                        { onUpdateSettings { it.copy(mdbListApiKey = keyDraft) } }
+                                        {
+                                            onUpdateSettings { it.copy(mdbListApiKey = keyDraft) }
+                                            com.prism.player.core.metadata.RatingProvider.clearDetailCache()
+                                        }
+                                    )
+                                    var testingMdb by remember { mutableStateOf(false) }
+                                    val mdbScope = rememberCoroutineScope()
+                                    GlassChip(
+                                        if (testingMdb) "测试中..." else "测试连通",
+                                        false,
+                                        {
+                                            if (!testingMdb) {
+                                                val keyToTest = keyDraft.ifBlank { settings.mdbListApiKey }
+                                                testingMdb = true
+                                                mdbScope.launch {
+                                                    val res = com.prism.player.core.metadata.MdbRatings.testApiKey(keyToTest)
+                                                    testingMdb = false
+                                                    val msg = res.fold(
+                                                        onSuccess = { n -> "MDBList 连接成功，解析到 $n 项评分" },
+                                                        onFailure = { e -> "MDBList 不可用：${e.message ?: "网络超时"}" }
+                                                    )
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
                                     )
                                     if (settings.mdbListApiKey.isNotEmpty()) GlassChip("清除", false, {
                                         keyDraft = ""
