@@ -63,7 +63,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import com.kyant.backdrop.backdrops.layerBackdrop
+import com.prism.player.ui.components.CardPlacement
+import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.rememberCardImageRequest
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.prism.player.ui.components.LiquidGlassCircleButton
 import com.prism.player.ui.components.fluidGlassPress
@@ -87,8 +89,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -98,7 +98,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.prism.player.core.cache.ImageCacheHelper
 import com.prism.player.core.server.LibrarySortMode
 import com.prism.player.core.server.LibrarySortOrder
 import com.prism.player.core.server.MediaItem
@@ -106,7 +105,6 @@ import com.prism.player.core.server.MediaLibraryView
 import com.prism.player.ui.components.GlassChip
 import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.PlaybackSourceAnchor
-import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
 import com.prism.player.ui.theme.LocalIsDarkTheme
@@ -183,14 +181,15 @@ fun LibraryBrowseScreen(
         catch (_: Exception) { failed = true }
         finally { fetching = false }
     }
+    val cols = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().posterColumns(posterColumns)
     val gridState = rememberLazyGridState()
     LaunchedEffect(tab,path) { gridState.scrollToItem(0) }
 
-    // 滑到距离底部剩余 <= 12 项时自动静默加载下一页
-    val shouldLoadMore by remember(items.size, totalCount, isLoading, isLoadingMore) {
+    // 宽屏至少提前两行加载下一页。
+    val shouldLoadMore by remember(items.size, totalCount, isLoading, isLoadingMore, cols) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            items.isNotEmpty() && !isLoading && !isLoadingMore && items.size < totalCount && lastVisible >= items.size - 12
+            items.isNotEmpty() && !isLoading && !isLoadingMore && items.size < totalCount && lastVisible >= items.size - maxOf(12, cols * 2)
         }
     }
     LaunchedEffect(shouldLoadMore,tab) {
@@ -214,7 +213,7 @@ fun LibraryBrowseScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 独立背景采样层（绝不包裹网格）
-        Box(modifier = Modifier.fillMaxSize().layerBackdrop(browseBgBackdrop)) {
+        Box(modifier = Modifier.fillMaxSize().glassSource(browseBgBackdrop)) {
             AmbientDiffusionBackground(
                 palette = if (enablePosterDiffusion || isDark) ambient else AmbientPalette.DefaultLight,
                 isDark = isDark
@@ -497,29 +496,28 @@ fun LibraryBrowseScreen(
                 }
             } else {
                 val bounceScope = rememberCoroutineScope()
-                val overscrollY = remember { Animatable(0f) }
-                val waveTilt = remember { Animatable(0f) }
+                var overscrollY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                var waveTilt by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
                 val maxOverscrollPx = with(LocalDensity.current) { 58.dp.toPx() }
                 val maxWavePx = with(LocalDensity.current) { 18.dp.toPx() }
-                val cfgWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                val baseCols = posterColumns.coerceIn(2, 4)
-                val cols = if (cfgWidthDp >= 600) {
-                    ((cfgWidthDp - 96) / 145).coerceIn(baseCols, 7)
-                } else baseCols
                 val seenItemIds = remember(view.id, tab, group?.id) { mutableSetOf<String>() }
-                val qBounceConnection = remember(maxOverscrollPx) {
+                val qBounceConnection = remember(maxOverscrollPx, maxWavePx) {
                     object : NestedScrollConnection {
+                        // Write drag deltas synchronously. Only the spring back needs a coroutine.
+                        private var bounce: kotlinx.coroutines.Job? = null
+                        private var wave: kotlinx.coroutines.Job? = null
+
                         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            val cur = overscrollY.value
-                            if (source == NestedScrollSource.UserInput && abs(cur) > 0.5f) {
-                                // 反向拖动时优先收回橡皮筋位移
-                                if ((cur > 0f && available.y < 0f) || (cur < 0f && available.y > 0f)) {
-                                    val next = if (cur > 0f) (cur + available.y * 0.55f).coerceAtLeast(0f)
-                                    else (cur + available.y * 0.55f).coerceAtMost(0f)
-                                    val consumedY = (next - cur) / 0.55f
-                                    bounceScope.launch { overscrollY.snapTo(next) }
-                                    return Offset(0f, consumedY)
-                                }
+                            if (source != NestedScrollSource.UserInput) return Offset.Zero
+                            bounce?.cancel()
+                            bounce = null
+                            wave?.cancel()
+                            wave = null
+                            val cur = overscrollY
+                            if (abs(cur) > 0.5f && cur * available.y < 0f) {
+                                val next = (cur + available.y * 0.55f).coerceIn(minOf(cur, 0f), maxOf(cur, 0f))
+                                overscrollY = next
+                                return Offset(0f, (next - cur) / 0.55f)
                             }
                             return Offset.Zero
                         }
@@ -527,39 +525,37 @@ fun LibraryBrowseScreen(
                         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                             if (abs(consumed.y) > 0.5f) {
                                 val impulse = (consumed.y * 0.22f).coerceIn(-maxWavePx, maxWavePx)
-                                val blended = (waveTilt.value * 0.65f + impulse * 0.35f).coerceIn(-maxWavePx, maxWavePx)
-                                bounceScope.launch { waveTilt.snapTo(blended) }
+                                waveTilt = (waveTilt * 0.65f + impulse * 0.35f).coerceIn(-maxWavePx, maxWavePx)
                             }
                             if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
-                                val cur = overscrollY.value
+                                val cur = overscrollY
                                 val resistance = (1f - (abs(cur) / (maxOverscrollPx * 1.45f)).coerceIn(0f, 0.85f)) * 0.44f
-                                val target = (cur + available.y * resistance).coerceIn(-maxOverscrollPx, maxOverscrollPx)
-                                bounceScope.launch { overscrollY.snapTo(target) }
+                                overscrollY = (cur + available.y * resistance).coerceIn(-maxOverscrollPx, maxOverscrollPx)
                                 return Offset(0f, available.y)
                             }
                             return Offset.Zero
                         }
 
                         override suspend fun onPreFling(available: Velocity): Velocity {
-                            if (abs(overscrollY.value) > 0.5f) {
-                                bounceScope.launch {
-                                    overscrollY.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 290f))
-                                }
-                            }
-                            if (abs(waveTilt.value) > 0.2f) {
-                                bounceScope.launch {
-                                    waveTilt.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 240f))
+                            if (overscrollY != 0f) {
+                                bounce?.cancel()
+                                bounce = bounceScope.launch {
+                                    androidx.compose.animation.core.animate(
+                                        overscrollY, 0f, animationSpec = spring(dampingRatio = 0.56f, stiffness = 290f)
+                                    ) { value, _ -> overscrollY = value }
                                 }
                             }
                             return Velocity.Zero
                         }
 
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            if (abs(overscrollY.value) > 0.5f) {
-                                overscrollY.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 290f))
-                            }
-                            if (abs(waveTilt.value) > 0.2f) {
-                                waveTilt.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 240f))
+                            if (waveTilt != 0f) {
+                                wave?.cancel()
+                                wave = bounceScope.launch {
+                                    androidx.compose.animation.core.animate(
+                                        waveTilt, 0f, animationSpec = spring(dampingRatio = 0.52f, stiffness = 240f)
+                                    ) { value, _ -> waveTilt = value }
+                                }
                             }
                             return Velocity.Zero
                         }
@@ -576,7 +572,7 @@ fun LibraryBrowseScreen(
                         .navigationBarsPadding()
                         .nestedScroll(qBounceConnection)
                         .graphicsLayer {
-                            val dy = overscrollY.value
+                            val dy = overscrollY
                             if (abs(dy) > 0.2f) {
                                 val frac = (abs(dy) / maxOverscrollPx).coerceIn(0f, 1f)
                                 translationY = dy
@@ -586,15 +582,17 @@ fun LibraryBrowseScreen(
                             }
                         }
                 ) {
-                    itemsIndexed(shown, key = { _, it -> it.id }) { index, item ->
-                        var cardRect by remember { mutableStateOf<Rect?>(null) }
+                    itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { index, item ->
+                        val cardPlacement = remember { CardPlacement() }
                         val posterInteraction = remember { MutableInteractionSource() }
-                        val alreadySeen = remember(item.id) { item.id in seenItemIds }
+                        // Keep staggered entry for initial layout, avoid delaying newly
+                        // visible posters and starting springs during a fast fling.
+                        val alreadySeen = remember(item.id) { gridState.isScrollInProgress || item.id in seenItemIds }
                         val enterAnim = remember(item.id) { Animatable(if (alreadySeen) 1f else 0f) }
                         val colIdx = index % cols
                         LaunchedEffect(item.id) {
+                            seenItemIds.add(item.id)
                             if (!alreadySeen) {
-                                seenItemIds.add(item.id)
                                 val staggerMs = (colIdx * 62L + ((index / cols) % 3) * 18L).coerceAtMost(210L)
                                 if (staggerMs > 0L) delay(staggerMs)
                                 enterAnim.animateTo(
@@ -613,7 +611,7 @@ fun LibraryBrowseScreen(
                                 )
                                 .graphicsLayer {
                                     val p = enterAnim.value
-                                    val waveLag = waveTilt.value * (colIdx.toFloat() / (cols - 1).coerceAtLeast(1).toFloat())
+                                    val waveLag = waveTilt * (colIdx.toFloat() / (cols - 1).coerceAtLeast(1).toFloat())
                                     if (p < 0.999f) {
                                         val s = 0.86f + 0.14f * p
                                         scaleX = s
@@ -624,7 +622,6 @@ fun LibraryBrowseScreen(
                                         translationY = waveLag
                                     }
                                 }
-                                .repaintBoundary()
                                 // 与首页/详情页海报统一的果冻按压（纵向 5%）
                                 .fluidGlassPress(
                                     interactionSource = posterInteraction,
@@ -636,12 +633,12 @@ fun LibraryBrowseScreen(
                                     indication = null,
                                     onLongClick = {
                                         if (item.type !in listOf("Genre","Folder")) {
-                                            origin = cardRect?.let { PosterOriginBounds.fromRect(it,15f,item.primaryUrl,"category_${view.id}_${item.id}") }
+                                            origin = cardPlacement.bounds()?.let { PosterOriginBounds.fromRect(it,15f,item.primaryUrl,"category_${view.id}_${item.id}") }
                                             menu = item
                                         }
                                     },
                                     onClick = {
-                                    val origin = cardRect?.let {
+                                    val origin = cardPlacement.bounds()?.let {
                                         PosterOriginBounds.fromRect(
                                             rect = it,
                                             cornerRadiusDp = 15f,
@@ -657,13 +654,13 @@ fun LibraryBrowseScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(2f / 3f)
-                                    .onGloballyPositioned { cardRect = it.boundsInWindow() }
+                                    .then(cardPlacement.modifier)
                                     .clip(RoundedCornerShape(15.dp))
                                     .background(surface)
                             ) {
                                 if (item.type in listOf("Genre","Folder")) Text(item.name.take(2), Modifier.align(Alignment.Center), fontSize = 23.sp, color = textSecondary)
                                 AsyncImage(
-                                    model = ImageCacheHelper.buildCachedImageRequest(
+                                    model = rememberCardImageRequest(
                                         context = context,
                                         url = item.primaryUrl.ifBlank { item.backdropUrl },
                                         itemId = item.id,

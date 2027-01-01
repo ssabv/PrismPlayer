@@ -7,7 +7,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.draw.blur
+import com.prism.player.ui.components.diffusionLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,7 +70,8 @@ fun rememberPosterAmbient(
     imageUrl: String?,
     enabled: Boolean,
     isDark: Boolean,
-    initialTunedPalette: AmbientPalette? = null
+    initialTunedPalette: AmbientPalette? = null,
+    onTargetPalette: ((AmbientPalette) -> Unit)? = null
 ): AmbientPalette {
     val fallback = if (isDark) AmbientPalette.DefaultDark else AmbientPalette.DefaultLight
     val context = LocalContext.current
@@ -125,6 +126,8 @@ fun rememberPosterAmbient(
         initialTunedPalette != null -> initialTunedPalette
         else -> tuneAmbientPalette(fallback, options, isDark)
     }
+    // Share a single palette per change. Interpolated colors stay on this screen.
+    LaunchedEffect(targetPalette) { onTargetPalette?.invoke(targetPalette) }
     val p by animateColorAsState(targetPalette.primaryGlow, tween(550, easing = AmbientEaseOutCubic), label = "ambientPrimary")
     val s by animateColorAsState(targetPalette.secondaryGlow, tween(550, easing = AmbientEaseOutCubic), label = "ambientSecondary")
     val b by animateColorAsState(targetPalette.baseTint, tween(550, easing = AmbientEaseOutCubic), label = "ambientBase")
@@ -234,7 +237,7 @@ fun AmbientDiffusionBackground(
     val blurT = blur / 32f
     val spread = 0.52f + blurT * 0.88f
     val canvasBlurDp = if (blur >= 6) (blur * 0.55f).dp else 0.dp
-    Canvas(modifier = modifier.fillMaxSize().then(if (canvasBlurDp > 0.dp) Modifier.blur(canvasBlurDp) else Modifier)) {
+    Canvas(modifier = modifier.fillMaxSize().diffusionLayer(canvasBlurDp)) {
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
         drawRect(
@@ -245,6 +248,7 @@ fun AmbientDiffusionBackground(
                 1.00f to bottomWash
             )
         )
+        if (baseAlphaMul == 0f) return@Canvas
         drawRect(
             Brush.radialGradient(
                 colors = listOf(glowPrimary.copy(alpha = g1), glowPrimary.copy(alpha = 0f)),

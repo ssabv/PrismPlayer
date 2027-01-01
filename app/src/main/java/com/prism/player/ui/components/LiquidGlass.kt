@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -107,6 +110,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -129,6 +133,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.Shadow
+import com.prism.player.ui.theme.LocalGlobalAmbientPalette
 import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.theme.LocalVisualStyle
 import com.prism.player.ui.theme.PrismColors
@@ -466,6 +471,8 @@ fun LiquidGlassSurface(
     pressProgress: () -> Float = { 0f },
     touchOffset: () -> Offset = { Offset.Unspecified },
     pressGlowAlpha: Float = -1f,
+    pressLensHeight: Dp = 0.dp,
+    pressLensAmount: Dp = 0.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -552,9 +559,10 @@ fun LiquidGlassSurface(
                     vibrancy()
                     if (effectiveBlur.value > 0) blur(effectiveBlur.toPx())
                     if (enableLens && optics.lens > 0f) {
+                        val swell = pressProgress().coerceAtLeast(0f)
                         lens(
-                            refractionHeight = refractionHeight.toPx(),
-                            refractionAmount = refractionAmount.toPx() * optics.lens,
+                            refractionHeight = (refractionHeight + pressLensHeight * swell).toPx(),
+                            refractionAmount = (refractionAmount + pressLensAmount * swell).toPx() * optics.lens,
                             depthEffect = true,
                             chromaticAberration = chromaticAberration
                         )
@@ -676,7 +684,7 @@ fun LiquidGlassCircleButton(
     var touchPoint by remember { mutableStateOf(Offset.Unspecified) }
     // 无色清透玻璃底（原先是黑色半透明压暗）
     val resolvedTint = tintColor ?: PrismGlassTint.control(isDark, isPureGlass)
-    val swell = pressAnim.value.coerceAtLeast(0f)
+    val highlighted by remember { derivedStateOf { pressAnim.value > 0.12f } }
     // 参考库 nativePressGrowth：按下时最长边固定长 12dp（44dp 圆钮 ≈ 1.27x）
     val growthPx = with(LocalDensity.current) { 12.dp.toPx() }
 
@@ -687,11 +695,13 @@ fun LiquidGlassCircleButton(
         tintColor = resolvedTint,
         blurRadius = blurRadius,
         // 胀开时折射更强：像一枚玻璃被按鼓起来、边缘弯得更明显
-        refractionHeight = refractionHeight + 3.dp * swell,
-        refractionAmount = refractionAmount + 7.dp * swell,
+        refractionHeight = refractionHeight,
+        refractionAmount = refractionAmount,
+        pressLensHeight = 3.dp,
+        pressLensAmount = 7.dp,
         borderWidth = borderWidth,
         borderAlpha = borderAlpha,
-        highlightPressed = pressAnim.value > 0.12f,
+        highlightPressed = highlighted,
         pressProgress = { pressAnim.value },
         touchOffset = { touchPoint },
         pressGlowAlpha = if (isDark) 0.30f else 0.36f,
@@ -767,7 +777,7 @@ fun LiquidGlassCapsuleButton(
     var touchPoint by remember { mutableStateOf(Offset.Unspecified) }
     // 无色清透玻璃底（原先是黑色半透明压暗）
     val resolvedTint = tintColor ?: PrismGlassTint.control(isDark, isPureGlass)
-    val swell = pressAnim.value.coerceAtLeast(0f)
+    val highlighted by remember { derivedStateOf { pressAnim.value > 0.12f } }
     // 参考库 nativePressGrowth：按下时最长边固定长 12dp（约 100dp 宽的胶囊 ≈ 1.12x，小按钮胀得多、大胶囊胀得少）
     val growthPx = with(LocalDensity.current) { 12.dp.toPx() }
 
@@ -814,11 +824,13 @@ fun LiquidGlassCapsuleButton(
             tintColor = resolvedTint,
             blurRadius = blurRadius,
             // 胀开时折射更强：玻璃被按鼓、边缘弯得更明显
-            refractionHeight = refractionHeight + 2.dp * swell,
-            refractionAmount = refractionAmount + 6.dp * swell,
+            refractionHeight = refractionHeight,
+            refractionAmount = refractionAmount,
+            pressLensHeight = 2.dp,
+            pressLensAmount = 6.dp,
             borderWidth = borderWidth,
             borderAlpha = borderAlpha,
-            highlightPressed = pressAnim.value > 0.12f,
+            highlightPressed = highlighted,
             pressProgress = { pressAnim.value },
             touchOffset = { touchPoint },
             pressGlowAlpha = if (isDark) 0.28f else 0.34f,
@@ -1169,10 +1181,12 @@ fun PrismBottomDock(
         }
     }
 
-    val activeVisualIndex = if (tabWidthPx > 0f) {
-        (dragOffsetPx.value / tabWidthPx).roundToInt().coerceIn(0, tabCount - 1)
-    } else {
-        selectedIndex
+    val activeVisualIndex by remember(tabWidthPx, selectedIndex) {
+        derivedStateOf {
+            if (tabWidthPx > 0f) {
+                (dragOffsetPx.value / tabWidthPx).roundToInt().coerceIn(0, tabCount - 1)
+            } else selectedIndex
+        }
     }
 
     val dockHeight = 60.dp
@@ -1393,11 +1407,12 @@ fun PrismBottomDock(
                     }
                 }
         ) {
+            val showLens = enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f
             // LAYER 1: frosted pill + tabs row
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(barWithTabsBackdrop)
+                    .then(if (showLens) Modifier.layerBackdrop(barWithTabsBackdrop) else Modifier)
             ) {
                 Box(
                     modifier = Modifier
@@ -1449,13 +1464,13 @@ fun PrismBottomDock(
                         ) {
                             // 仅降级模式（关闭液态玻璃）用高光药丸当选中态；正常模式下由 LAYER 2 常驻的折射「选中透镜」负责。
                             if (!enableLiquidGlass && tabWidthPx > 0f) {
-                                val p = pressProgress.value
-                                val stretch = velocityStretch.value
                                 Box(
                                     modifier = Modifier
                                         .width(tabWidthDp)
                                         .fillMaxHeight()
                                         .graphicsLayer {
+                                            val p = pressProgress.value
+                                            val stretch = velocityStretch.value
                                             translationX = dragOffsetPx.value
                                             scaleX = 1f + stretch
                                             scaleY = 1f - stretch * 0.65f
@@ -1545,9 +1560,7 @@ fun PrismBottomDock(
             }
 
             // LAYER 2: 常驻「选中透镜」—— 选中 Tab 上始终浮着一枚真实折射的液态玻璃透镜，切换/拖动时带果冻形变滑移
-            if (enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f) {
-                val p = pressProgress.value
-                val stretch = velocityStretch.value
+            if (showLens) {
                 val dropletRim = remember(isDark) {
                     Brush.linearGradient(
                         colors = listOf(
@@ -1569,6 +1582,7 @@ fun PrismBottomDock(
                             shape = { CircleShape },
                             effects = {
                                 vibrancy()
+                                val p = pressProgress.value
                                 if (optics.lens > 0f) lens(
                                     refractionHeight = (6f + 3f * p).dp.toPx(),
                                     refractionAmount = (8f + 6f * p).dp.toPx() * optics.lens,
@@ -1578,9 +1592,11 @@ fun PrismBottomDock(
                                 )
                             },
                             highlight = { Highlight(alpha = optics.light) },
-                            shadow = { Shadow(radius = 12.dp, alpha = if (p > 0.05f) 0.22f else 0.14f) },
+                            shadow = { Shadow(radius = 12.dp, alpha = if (pressProgress.value > 0.05f) 0.22f else 0.14f) },
                             layerBlock = {
                                 // 静止：严丝合缝停在选中 Tab 上；按住：略膨胀；拖动：速度驱动拉长/压扁 + anchor 朝手指偏移
+                                val p = pressProgress.value
+                                val stretch = velocityStretch.value
                                 translationX = dragOffsetPx.value + anchorTx.value
                                 translationY = rubberTy.value * 0.12f
                                 transformOrigin = TransformOrigin.Center
@@ -1589,6 +1605,7 @@ fun PrismBottomDock(
                                 alpha = 1f
                             },
                             onDrawSurface = {
+                                val p = pressProgress.value
                                 drawRect(
                                     Brush.radialGradient(
                                         colors = listOf(
@@ -2014,8 +2031,65 @@ fun PrismBatteryIcon(
     }
 }
 
+internal val PrismRailWidth = 80.dp
+
 /**
  * 平板与大屏左侧悬浮液态玻璃导航栏（Navigation Rail）：
  * 与手机端 PrismBottomDock 共用 PrismTab（首页、观看、媒体库、设置）与液态玻璃视觉语言，
  * 释放宽屏纵向空间，并保留全局搜索球入口。
  */
+@Composable
+internal fun PrismNavigationRail(
+    selectedTab: PrismTab,
+    onSelectTab: (PrismTab) -> Unit,
+    showSearchOrb: Boolean,
+    onSearchClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dark = LocalIsDarkTheme.current
+    val accent = if (dark) Color(0xFF7DD3FC) else Color(0xFF0066CC)
+    val foreground = if (dark) Color(0xE0F1F5F9) else Color(0xFF1E293B)
+    val showLabels = LocalDensity.current.fontScale <= 1.4f
+    val palette = LocalGlobalAmbientPalette.current
+    val tint = (palette?.primaryGlow ?: accent).copy(alpha = 0.12f)
+    val backdrop = rememberLayerBackdrop()
+    Box(modifier.width(PrismRailWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
+        // Only the rail needs a backdrop. Avoid recording the entire tablet window.
+        Box(Modifier.matchParentSize().glassSource(backdrop)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, tint, Color.Transparent))))
+        Column(
+            modifier = Modifier.statusBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LiquidGlassSurface(backdrop = backdrop, shape = RoundedCornerShape(34.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup().padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PrismTab.entries.forEach { tab ->
+                        val selected = tab == selectedTab
+                        val color = if (selected) accent else foreground
+                        Column(
+                            modifier = Modifier.size(56.dp).clip(CircleShape)
+                                .background(if (selected) accent.copy(alpha = 0.15f) else Color.Transparent)
+                                .selectable(selected, role = Role.Tab, onClick = { onSelectTab(tab) }),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(tab.icon, if (showLabels) null else tab.label, Modifier.size(23.dp), tint = color)
+                            if (showLabels) {
+                                Text(tab.label, color = color, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            if (showSearchOrb) {
+                LiquidGlassCircleButton(onClick = onSearchClick, backdrop = backdrop, size = 52.dp) {
+                    Icon(Icons.Rounded.Search, "搜索", tint = foreground)
+                }
+            }
+        }
+    }
+}

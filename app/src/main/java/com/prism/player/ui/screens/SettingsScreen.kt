@@ -119,7 +119,7 @@ import com.prism.player.core.danmaku.DanmakuEngine
 import com.prism.player.core.danmaku.DanmakuSource
 import com.prism.player.core.metadata.BadgePackManager
 import com.prism.player.core.metadata.PrismSpecBadge
-import com.kyant.backdrop.backdrops.layerBackdrop
+import com.prism.player.ui.components.glassSource
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.prism.player.ui.components.LiquidGlassCircleButton
 import com.prism.player.ui.components.prismGlassRimBrush
@@ -290,7 +290,7 @@ fun SettingsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         // 独立背景采样层（绝不包裹 LazyColumn / 卡片，避免自引用循环）
-        Box(modifier = Modifier.fillMaxSize().layerBackdrop(settingsBgBackdrop)) {
+        Box(modifier = Modifier.fillMaxSize().glassSource(settingsBgBackdrop)) {
             Box(Modifier.fillMaxSize().background(if (isDark) Color(0xFF111216) else Color(0xFFF3F4F8)))
         }
         val groups = listOf(
@@ -303,7 +303,7 @@ fun SettingsScreen(
         val directoryList: @Composable (Modifier, Boolean) -> Unit = { listMod, highlightSelected ->
             LazyColumn(
                 modifier = listMod.statusBarsPadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (highlightSelected) 28.dp else 112.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (adaptive.useNavigationRail) 28.dp else 112.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
@@ -500,7 +500,8 @@ fun SettingsScreen(
             // 平板宽屏双栏设置：左侧切分类，右侧直接修改（完全复用现有设置项）
             val currentSplitCategory = activeCategory ?: SettingsCategory.APPEARANCE
             Row(modifier = Modifier.fillMaxSize()) {
-                directoryList(Modifier.width(310.dp).fillMaxSize(), true)
+                val directoryWidth = (adaptive.screenWidthDp * 0.32f).dp.coerceIn(252.dp, 360.dp)
+                directoryList(Modifier.width(directoryWidth).fillMaxSize(), true)
                 Box(
                     modifier = Modifier
                         .width(1.dp)
@@ -611,13 +612,14 @@ private fun SettingsSubPage(
     var sourcesOpen by androidx.compose.runtime.saveable.rememberSaveable(category) { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = sourcesOpen) { sourcesOpen = false }
 
+    val hasBottomDock = !showBackButton && !rememberPrismAdaptiveInfo().useNavigationRail
     val subBgBackdrop = rememberLayerBackdrop()
     val subAmbientPalette = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current
         ?: if (isDark) com.prism.player.ui.theme.AmbientPalette.DefaultDark else com.prism.player.ui.theme.AmbientPalette.DefaultLight
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 独立动态氛围背景采样层（供全页玻璃按钮、下拉菜单实时折射，绝不包裹 LazyColumn）
-        Box(modifier = Modifier.fillMaxSize().layerBackdrop(subBgBackdrop)) {
+        Box(modifier = Modifier.fillMaxSize().glassSource(subBgBackdrop)) {
             AmbientDiffusionBackground(palette = subAmbientPalette, isDark = isDark)
         }
         androidx.compose.runtime.CompositionLocalProvider(com.prism.player.ui.components.LocalChipBackground provides subBgBackdrop) {
@@ -658,7 +660,7 @@ private fun SettingsSubPage(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (hasBottomDock) 112.dp else 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (category) {
@@ -668,8 +670,12 @@ private fun SettingsSubPage(
                             SettingDropdownRow("主题模式", "", settings.themeMode.label, AppThemeMode.entries.map { Triple(it,it.label,"") }) { mode ->
                                 onUpdateSettings { it.copy(themeMode = mode) }
                             }
-                            SettingSwitchRow("平板模式", "开启横竖屏自由切换与宽屏排版（双栏设置、多列媒体库、追剧日历与详情页收窄优化）", settings.tabletMode) { v ->
-                                onUpdateSettings { it.copy(tabletMode = v) }
+                            SettingDropdownRow(
+                                "平板模式", "自动识别大屏，支持横竖屏切换、分栏和多列网格",
+                                settings.tabletMode.label,
+                                com.prism.player.core.settings.TabletMode.entries.map { Triple(it, it.label, "") }
+                            ) { mode ->
+                                onUpdateSettings { it.copy(tabletMode = mode) }
                             }
                             SettingSwitchRow("动态取色背景", "根据当前海报主色调渲染柔和的动态背景氛围", settings.enablePosterDiffusion) { v ->
                                 onUpdateSettings { it.copy(enablePosterDiffusion = v) }

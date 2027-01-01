@@ -84,7 +84,6 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.Checkbox
-import androidx.compose.runtime.collectAsState
 import com.prism.player.core.download.DownloadStatus
 import com.prism.player.core.download.PrismDownloadManager
 import com.prism.player.core.player.DownloadStorageLogic
@@ -122,6 +121,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
@@ -135,7 +135,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -149,7 +148,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlin.math.roundToInt
-import com.kyant.backdrop.backdrops.layerBackdrop
+import com.prism.player.ui.components.CardPlacement
+import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.rememberCardImageRequest
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.prism.player.core.cache.ImageCacheHelper
 import com.prism.player.core.metadata.BadgePackManager
@@ -252,10 +253,9 @@ fun MediaDetailScreen(
     val subtleDivider = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
     val isSeries = item.type.equals("Series", ignoreCase = true)
 
-    val detailConfig = LocalConfiguration.current
-    val screenWidthDp = detailConfig.screenWidthDp
-    val screenHeightDp = detailConfig.screenHeightDp
-    val isTabletLandscape = screenWidthDp >= 600 && screenWidthDp > screenHeightDp
+    val detailAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
+    val screenHeightDp = detailAdaptive.screenHeightDp
+    val isTabletLandscape = detailAdaptive.isTabletActive && detailAdaptive.isLandscape
     val rawCoverHeight = when {
         isTabletLandscape -> (screenHeightDp * 0.48f).dp.coerceIn(270.dp, 370.dp)
         captionMotion != null -> com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
@@ -656,10 +656,10 @@ fun MediaDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(detailContentBackdrop)
+                .glassSource(detailContentBackdrop)
         ) {
             // 列表内玻璃只采样同级背景，避免回读包含自身的页面图层。
-            Box(modifier = Modifier.fillMaxSize().layerBackdrop(detailBgBackdrop)) {
+            Box(modifier = Modifier.fillMaxSize().glassSource(detailBgBackdrop)) {
                 AmbientDiffusionBackground(palette = ambientPalette, isDark = isDark)
             }
 
@@ -672,7 +672,7 @@ fun MediaDetailScreen(
             ) {
                 // 1. 头部海报与简介
                 item {
-                    val isTabletDetail = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().useSplitPane
+                    val isTabletDetail = detailAdaptive.useSplitPane
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
@@ -695,53 +695,55 @@ fun MediaDetailScreen(
                                 }
                         ) {
                             val heroDetailRaw = item.heroBackdropUrl.ifBlank { item.backdropUrl }
-                            val heroDetailImg = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
-                                heroDetailRaw,
-                                com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
-                                92
-                            )
-                            val coverHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { coverHeight.toPx().coerceAtLeast(1f) }
-                            val heroScrollOffset by remember(listState) {
-                                derivedStateOf {
-                                    if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else coverHeightPx
-                                }
+                            val heroDetailImg = remember(heroDetailRaw) {
+                                com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
+                                    heroDetailRaw,
+                                    com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
+                                    92
+                                )
                             }
-                            val heroScrollFrac = (heroScrollOffset / coverHeightPx).coerceIn(0f, 1f)
+                            val coverHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { coverHeight.toPx().coerceAtLeast(1f) }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clipToBounds()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        // Only one masked copy may paint the feather during a shared flight.
-                                        if (initialHeroPainter != null && heroAtRest &&
-                                            (captionMotion?.progress?.invoke() ?: 1f) < com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP
-                                        ) return@drawWithContent
-                                        drawContent()
-                                        drawRect(
-                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(
-                                                startY = 0f,
-                                                endY = size.height
-                                            ),
-                                            topLeft = Offset(-2f, -2f),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
-                                            blendMode = BlendMode.DstIn
+                                    .drawWithCache {
+                                        val mask = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(
+                                            startY = 0f,
+                                            endY = size.height
                                         )
-                                        val clearY = kotlin.math.floor(size.height * 0.999f)
-                                        drawRect(
-                                            color = Color.Transparent,
-                                            topLeft = Offset(-2f, clearY),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
-                                            blendMode = BlendMode.Clear
-                                        )
+                                        onDrawWithContent {
+                                            // Only one masked copy may paint the feather during a shared flight.
+                                            if (initialHeroPainter != null && heroAtRest &&
+                                                (captionMotion?.progress?.invoke() ?: 1f) < com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP
+                                            ) return@onDrawWithContent
+                                            drawContent()
+                                            drawRect(
+                                                brush = mask,
+                                                topLeft = Offset(-2f, -2f),
+                                                size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                            val clearY = kotlin.math.floor(size.height * 0.999f)
+                                            drawRect(
+                                                color = Color.Transparent,
+                                                topLeft = Offset(-2f, clearY),
+                                                size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
+                                                blendMode = BlendMode.Clear
+                                            )
+                                        }
                                     }
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            translationY = heroScrollOffset * 0.20f
-                                            val s = 1f + heroScrollFrac * 0.025f
+                                            val offset = if (listState.firstVisibleItemIndex == 0) {
+                                                listState.firstVisibleItemScrollOffset.toFloat()
+                                            } else coverHeightPx
+                                            translationY = offset * 0.20f
+                                            val s = 1f + (offset / coverHeightPx).coerceIn(0f, 1f) * 0.025f
                                             scaleX = s
                                             scaleY = s
                                         }
@@ -829,7 +831,7 @@ fun MediaDetailScreen(
                                                 // 冷缓存加载大图期间先用首页已缓存的海报铺底 + 柔和波光，彻底杜绝闪白
                                                 if (item.primaryUrl.isNotBlank()) {
                                                     AsyncImage(
-                                                        model = ImageCacheHelper.buildCachedImageRequest(
+                                                        model = rememberCardImageRequest(
                                                             context, item.primaryUrl, item.id, "primary", item.primaryTag, "w600"
                                                         ),
                                                         contentDescription = null,
@@ -862,7 +864,7 @@ fun MediaDetailScreen(
                                         }
                                     } else if (item.primaryUrl.isNotBlank()) {
                                         AsyncImage(
-                                            model = ImageCacheHelper.buildCachedImageRequest(
+                                            model = rememberCardImageRequest(
                                                 context, item.primaryUrl, item.id, "primary", item.primaryTag, "w600"
                                             ),
                                             contentDescription = item.name,
@@ -918,7 +920,7 @@ fun MediaDetailScreen(
                             ) {
                                 if (!item.logoUrl.isNullOrBlank()) {
                                     AsyncImage(
-                                        model = ImageCacheHelper.buildCachedImageRequest(
+                                        model = rememberCardImageRequest(
                                             context, item.logoUrl, item.id, "logo", item.logoTag, "w720"
                                         ),
                                         contentDescription = item.name,
@@ -988,7 +990,7 @@ fun MediaDetailScreen(
                                 val posterImg = item.primaryUrl.ifBlank { item.backdropUrl }
                                 Box(
                                     modifier = Modifier
-                                        .width(222.dp)
+                                        .width((detailAdaptive.screenWidthDp * 0.22f).dp.coerceIn(168.dp, 244.dp))
                                         .aspectRatio(2f / 3f)
                                         .shadow(
                                             elevation = if (isDark) 18.dp else 12.dp,
@@ -1006,7 +1008,7 @@ fun MediaDetailScreen(
                                 ) {
                                     if (posterImg.isNotBlank()) {
                                         AsyncImage(
-                                            model = ImageCacheHelper.buildCachedImageRequest(
+                                            model = rememberCardImageRequest(
                                                 context, posterImg, item.id, "primary", item.primaryTag, "w600"
                                             ),
                                             contentDescription = item.name,
@@ -1032,7 +1034,7 @@ fun MediaDetailScreen(
                                     ) {
                                         if (!item.logoUrl.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = ImageCacheHelper.buildCachedImageRequest(
+                                                model = rememberCardImageRequest(
                                                     context, item.logoUrl, item.id, "logo", item.logoTag, "w720"
                                                 ),
                                                 contentDescription = item.name,
@@ -1459,7 +1461,6 @@ fun MediaDetailScreen(
 
                             Spacer(modifier = Modifier.height(4.dp))
 
-                            val detailAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
@@ -1723,7 +1724,6 @@ fun MediaDetailScreen(
                         }
 
                         if (item.overview.isNotBlank()) {
-                            val overviewAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
@@ -1735,7 +1735,7 @@ fun MediaDetailScreen(
                                     lineHeight = 20.sp,
                                     maxLines = if (synopsisExpanded) 24 else 3,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = (if (overviewAdaptive.isTabletActive) {
+                                    modifier = (if (detailAdaptive.isTabletActive) {
                                         Modifier.widthIn(max = 760.dp).fillMaxWidth()
                                     } else {
                                         Modifier.fillMaxWidth()
@@ -2521,7 +2521,7 @@ fun MediaDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(similarItems, key = { it.id }) { sim ->
-                                    var simRect by remember { mutableStateOf<Rect?>(null) }
+                                    val simPlacement = remember { CardPlacement() }
                                     val simInteraction = remember { MutableInteractionSource() }
                                     Column(
                                         modifier = Modifier
@@ -2536,7 +2536,7 @@ fun MediaDetailScreen(
                                                 interactionSource = simInteraction,
                                                 indication = null
                                             ) {
-                                                val origin = simRect?.let {
+                                                val origin = simPlacement.bounds()?.let {
                                                     PosterOriginBounds.fromRect(
                                                         rect = it,
                                                         cornerRadiusDp = 15f,
@@ -2551,14 +2551,14 @@ fun MediaDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(2f / 3f)
-                                                .onGloballyPositioned { simRect = it.boundsInWindow() }
+                                                .then(simPlacement.modifier)
                                                 .clip(RoundedCornerShape(15.dp))
                                                 .background(surface.copy(alpha = 0.7f))
                                         ) {
                                             val simHasPrimary = sim.primaryUrl.isNotBlank()
                                             AsyncImage(
                                                 // 走统一图片缓存（与首页海报同键 id_primary_tag_w360）：命中内存/磁盘缓存，不再裸 URL 直连
-                                                model = ImageCacheHelper.buildCachedImageRequest(
+                                                model = rememberCardImageRequest(
                                                     context = context,
                                                     url = if (simHasPrimary) sim.primaryUrl else sim.backdropUrl.ifBlank { sim.primaryUrl },
                                                     itemId = sim.id,

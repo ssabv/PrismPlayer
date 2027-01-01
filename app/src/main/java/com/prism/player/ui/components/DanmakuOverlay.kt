@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DanmakuOverlay(
     items: List<DanmakuItem>,
-    positionMs: Long,
+    positionMs: () -> Long,
     opacity: Float,
     fontScale: Float,
     speed: Float,
@@ -65,7 +65,7 @@ fun DanmakuOverlay(
         update = { view ->
             view.updateData(
                 items = items,
-                positionMs = positionMs,
+                positionMs = positionMs(),
                 isPlaying = isPlaying,
                 playbackSpeed = playbackSpeed,
                 opacity = opacity,

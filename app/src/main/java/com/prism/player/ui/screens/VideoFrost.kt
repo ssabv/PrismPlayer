@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
+import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
 import androidx.compose.runtime.Composable
@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -88,76 +89,60 @@ internal enum class PlayerGlassRole {
 internal fun rememberVideoFrost(
     source: String?,
     visible: Boolean,
-    playing: Boolean,
     snapshotKey: Any? = null
 ): VideoFrost {
     val frost = remember { VideoFrost() }
     val view = frost.surface
     // 一次性静态截帧模糊（参考 EplayerX 思路）：仅在控条/弹窗打开或切换的那一瞬截一次视频画面并定格，
     // 不做后台持续逐帧实时模糊，零掉帧开销且呈现真实柔和的画面透色磨砂质感。
-    LaunchedEffect(view, source, visible, snapshotKey) {
+    val config = LocalConfiguration.current
+    val handler = remember { Handler(Looper.getMainLooper()) }
+    LaunchedEffect(view, source, visible, snapshotKey, config.screenWidthDp, config.screenHeightDp) {
         if (view == null || !visible) {
             frost.frame = null
             return@LaunchedEffect
         }
-        val copyThread = HandlerThread("PrismVideoFrostSnap").apply { start() }
-        val handler = Handler(copyThread.looper)
-        val xy = IntArray(2)
+        // PixelCopy is asynchronous. Its callback only resumes the coroutine.
+        // Keep the destination alive through completion, including on cancellation.
         val useGpuEffects = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        try {
-            var attempt = 0
-            while (isActive && attempt < 3) {
-                if (!view.isAttachedToWindow || !view.holder.surface.isValid || view.width == 0 || view.height == 0) {
-                    attempt++
-                    delay(80L)
-                    continue
-                }
-                val w = if (useGpuEffects) 160 else 120
-                val maxH = if (useGpuEffects) 260 else 256
-                val minH = if (useGpuEffects) 24 else 16
-                val h = (w * view.height.toFloat() / view.width).roundToInt().coerceIn(minH, maxH)
-                val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-
-                val status = suspendCancellableCoroutine<Int> { cont ->
-                    try {
-                        PixelCopy.request(view, target, { result ->
-                            if (cont.isActive) cont.resume(result)
-                        }, handler)
-                    } catch (_: IllegalArgumentException) {
-                        if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
-                    }
-                }
-
-                if (status == PixelCopy.SUCCESS) {
-                    val processed = withContext(Dispatchers.Default) {
-                        val lumas = computeRegionLumas(target)
-                        val image = if (useGpuEffects) {
-                            target.copy(Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
-                        } else {
-                            soften(target)
-                        }
-                        if (image == null) null else image to lumas
-                    }
-                    if (processed != null && isActive) {
-                        val (image, lumas) = processed
-                        view.getLocationInWindow(xy)
-                        frost.frame = VideoFrost.Sample(
-                            image = image,
-                            origin = IntOffset(xy[0], xy[1]),
-                            size = IntSize(view.width, view.height),
-                            topLeftLuma = lumas.first.coerceIn(0f, 1f),
-                            topRightLuma = lumas.second.coerceIn(0f, 1f),
-                            panelLuma = lumas.third.coerceIn(0f, 1f)
-                        )
-                        break
-                    }
-                }
-                attempt++
-                delay(90L)
+        val w = if (useGpuEffects) 160 else 120
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(90L)
+            if (!view.isAttachedToWindow || !view.holder.surface.isValid || view.width == 0 || view.height == 0) {
+                return@repeat
             }
-        } finally {
-            copyThread.quitSafely()
+            val size = IntSize(view.width, view.height)
+            val h = (w * size.height.toFloat() / size.width).roundToInt().coerceIn(16, 260)
+            val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val status = suspendCancellableCoroutine<Int> { cont ->
+                try {
+                    PixelCopy.request(view, target, { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }, handler)
+                } catch (_: IllegalArgumentException) {
+                    if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                }
+            }
+            if (status != PixelCopy.SUCCESS) return@repeat
+            val (image, lumas) = withContext(Dispatchers.Default) {
+                // The completed target is never written to again.
+                val image = if (useGpuEffects) target.asImageBitmap() else soften(target)
+                image to computeRegionLumas(target)
+            }
+            if (!isActive || !view.isAttachedToWindow || size != IntSize(view.width, view.height)) return@repeat
+            val xy = IntArray(2)
+            view.getLocationInWindow(xy)
+            frost.frame = VideoFrost.Sample(
+                image = image,
+                origin = IntOffset(xy[0], xy[1]),
+                size = size,
+                topLeftLuma = lumas.first.coerceIn(0f, 1f),
+                topRightLuma = lumas.second.coerceIn(0f, 1f),
+                panelLuma = lumas.third.coerceIn(0f, 1f)
+            )
+            return@LaunchedEffect
         }
+        frost.frame = null
     }
     return frost
 }
@@ -390,34 +375,16 @@ internal fun Modifier.playerLiquidGlass(
         shape = { shape },
         effects = {
             vibrancy()
-            when (role) {
-                PlayerGlassRole.CLEAR_ORB -> {
-                    blur(optics.controlBlur.coerceIn(6, 16).dp.toPx())
-                    lens(
-                        refractionHeight = 7.dp.toPx(),
-                        refractionAmount = 7.dp.toPx() * optics.lens,
-                        depthEffect = true,
-                        chromaticAberration = false
-                    )
-                }
-                PlayerGlassRole.CLEAR_CAPSULE -> {
-                    blur(optics.controlBlur.coerceIn(6, 16).dp.toPx())
-                    lens(
-                        refractionHeight = 7.dp.toPx(),
-                        refractionAmount = 7.dp.toPx() * optics.lens,
-                        depthEffect = true,
-                        chromaticAberration = false
-                    )
-                }
-                PlayerGlassRole.FROSTED_PANEL -> {
-                    blur(optics.blur.coerceIn(22, 34).dp.toPx())
-                    lens(
-                        refractionHeight = 16.dp.toPx(),
-                        refractionAmount = 14.dp.toPx() * optics.lens,
-                        depthEffect = true,
-                        chromaticAberration = false
-                    )
-                }
+            val panel = role == PlayerGlassRole.FROSTED_PANEL
+            val radius = if (panel) optics.blur.coerceIn(22, 34) else optics.controlBlur.coerceIn(6, 16)
+            blur(radius.dp.toPx())
+            if (optics.lens > 0f) {
+                lens(
+                    refractionHeight = (if (panel) 16.dp else 7.dp).toPx(),
+                    refractionAmount = (if (panel) 14.dp else 7.dp).toPx() * optics.lens,
+                    depthEffect = true,
+                    chromaticAberration = false
+                )
             }
         },
         highlight = {

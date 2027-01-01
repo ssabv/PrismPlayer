@@ -99,6 +99,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -190,9 +193,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.prism.player.core.settings.TapAction
 import com.prism.player.core.settings.HoldAction
-import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clipToBounds
@@ -212,8 +219,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -243,12 +250,11 @@ import com.prism.player.core.metadata.OnlineSubtitleResult
 import com.prism.player.core.metadata.SegmentType
 import com.prism.player.core.metadata.SkipSegmentProvider
 
-import com.prism.player.core.player.DiagnosticsSnapshot
+import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
 import com.prism.player.core.player.DolbyOutputPolicy
 import com.prism.player.core.player.ExoDvToneMapMode
 import com.prism.player.core.player.DualEngineController
 import com.prism.player.core.player.EngineCapabilities
-import com.prism.player.core.player.EngineLogLine
 import com.prism.player.core.player.EngineType
 import com.prism.player.core.player.HwdecMode
 import com.prism.player.core.player.PlaybackContentIdentityLogic
@@ -638,12 +644,10 @@ private class PrismVideoContainer(
 @Composable
 fun PlayerScreen(
     controller: DualEngineController,
-    state: PlaybackState,
-    diagnostics: DiagnosticsSnapshot,
+    playback: State<PlaybackState>,
     renderConfig: PlaybackRenderConfig,
     activeEngineType: EngineType,
     capabilities: EngineCapabilities,
-    logs: List<EngineLogLine>,
     initialShowHud: Boolean,
     settings: PrismSettings = PrismSettings(),
     onUpdateSettings: ((PrismSettings) -> PrismSettings) -> Unit = {},
@@ -670,12 +674,27 @@ fun PlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    // Progress belongs to the controls and the native danmaku view. While controls
+    // are hidden, clock/cache ticks must not invalidate the whole player.
+    val state = remember(playback) {
+        derivedStateOf {
+            playback.value.copy(
+                positionMs = 0L, bufferedMs = 0L, diskCachedMs = 0L, diskCachedBytes = 0L,
+                diskCachedRanges = emptyList(), diskCacheActive = false
+            )
+        }
+    }.value
+    val latestState by playback
+    val diagnostics by controller.diagnostics.collectAsStateWithLifecycle()
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val spacious = LocalConfiguration.current.screenWidthDp >= 540
+    val adaptive = rememberPrismAdaptiveInfo()
+    val screenHeightDp = adaptive.screenHeightDp
+    val spacious = adaptive.screenWidthDp >= 540
+    val episodeColumns = adaptive.episodeColumns(LocalDensity.current.fontScale)
+    val useEpisodePanel = episodeColumns > 1
     val controlSize = if (spacious) 50.dp else 44.dp
     val controlIcon = if (spacious) 27.dp else 24.dp
 
@@ -706,9 +725,10 @@ fun PlayerScreen(
     var videoRotationDeg by remember { mutableFloatStateOf(0f) }
     var videoMirrorX by remember { mutableStateOf(false) }
     val nativeTransform = activeEngineType == EngineType.MPV || state.gpuScalesVideo
-    val surfaceZoom = if (nativeTransform) 1f else animatedVideoZoom
-    LaunchedEffect(nativeTransform, activeEngineType, animatedVideoZoom, state.currentSource?.uri, state.isPlaying) {
-        if (nativeTransform) controller.setNativeZoom(animatedVideoZoom)
+    LaunchedEffect(nativeTransform, activeEngineType, state.currentSource?.uri, state.isPlaying) {
+        if (nativeTransform) {
+            snapshotFlow { animatedVideoZoom }.collect { controller.setNativeZoom(it) }
+        }
     }
     LaunchedEffect(activeEngineType, state.currentSource?.uri, videoRotationDeg, videoMirrorX) {
         controller.setVideoTransform(videoRotationDeg.toInt(), videoMirrorX)
@@ -924,7 +944,6 @@ fun PlayerScreen(
 
 
 
-    val latestState by rememberUpdatedState(state)
     val latestSettings by rememberUpdatedState(settings)
 
     // 片头片尾跳过
@@ -941,14 +960,16 @@ fun PlayerScreen(
         val src = logicalSource ?: return@LaunchedEffect
         segments = SkipSegmentProvider.fetchSegments(src, settings)
     }
-    val activeSegment = remember(segments, state.positionMs) {
-        segments.firstOrNull { state.positionMs in it.startMs..(it.endMs - 1500L) }
-    }
+    val activeSegment = remember(segments, playback) {
+        derivedStateOf {
+            segments.firstOrNull { latestState.positionMs in it.startMs..(it.endMs - 1500L) }
+        }
+    }.value
     LaunchedEffect(activeSegment?.type, settings.skipBehavior) {
         val seg = activeSegment ?: return@LaunchedEffect
         if (settings.skipBehavior == SkipBehavior.AUTO_SKIP && seg.type !in autoSkippedTypes) {
             autoSkippedTypes = autoSkippedTypes + seg.type
-            val restorePos = state.positionMs.coerceIn(seg.startMs, (seg.endMs - 2000L).coerceAtLeast(seg.startMs))
+            val restorePos = latestState.positionMs.coerceIn(seg.startMs, (seg.endMs - 2000L).coerceAtLeast(seg.startMs))
             pendingSkipUndo = SkipUndoState(seg.type, restorePos, System.nanoTime())
             controller.seekTo(seg.endMs)
             Toast.makeText(context, "已自动跳过${seg.type.label} (${seg.source})", Toast.LENGTH_SHORT).show()
@@ -1140,10 +1161,14 @@ fun PlayerScreen(
     }
     var nextCountdownCancelled by remember(stableContentKey) { mutableStateOf(false) }
     var nextCountdownSec by remember(stableContentKey) { mutableIntStateOf(5) }
+    val nearEnd by remember(playback) {
+        derivedStateOf {
+            with(playback.value) { isEnded || (durationMs > 30_000L && positionMs >= durationMs - 10_000L && isPlaying) }
+        }
+    }
     val showNextBanner = settings.autoPlayNextEpisode && nextEpisode != null && onPlayEpisode != null &&
         (settings.autoPlayNextLimit <= 0 || autoPlayedCount < settings.autoPlayNextLimit) &&
-        !nextCountdownCancelled &&
-        (state.isEnded || (state.durationMs > 30_000L && state.positionMs >= state.durationMs - 10_000L && state.isPlaying))
+        !nextCountdownCancelled && nearEnd
     LaunchedEffect(showNextBanner, nextEpisode?.id) {
         if (!showNextBanner) return@LaunchedEffect
         if (sleepTimerOption == -1) {
@@ -1205,7 +1230,7 @@ fun PlayerScreen(
                 engineType = activeEngineType,
                 renderConfig = renderConfig,
                 diagnostics = diagnostics,
-                logs = logs,
+                logs = controller.logs.value,
                 errorMessage = state.errorMessage
             )
             diagLoading = false
@@ -1219,7 +1244,9 @@ fun PlayerScreen(
             restoreSystemBrightness()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (!fromRotatingDetail) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (activity != null && !activity.isInMultiWindowMode) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 activity?.window?.let { win ->
                     val ic = WindowCompat.getInsetsController(win, win.decorView)
                     ic.show(WindowInsetsCompat.Type.systemBars())
@@ -1232,7 +1259,7 @@ fun PlayerScreen(
         val win = activity?.window
         if (win != null && !isInPipMode) {
             val ic = WindowCompat.getInsetsController(win, win.decorView)
-            if (!fromRotatingDetail) {
+            if (!fromRotatingDetail && !activity.isInMultiWindowMode) {
                 activity.requestedOrientation = when (settings.playerOrientation) {
                     PlayerOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     PlayerOrientation.AUTO_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
@@ -1273,24 +1300,13 @@ fun PlayerScreen(
     }
 
     val durationMs = state.durationMs.coerceAtLeast(1L)
-    val displayPosMs = if (isDraggingSlider) sliderDragMs.toLong() else state.positionMs.coerceIn(0L, durationMs)
     val title = state.currentSource?.displayName ?: if (isResolvingStream) "" else "棱镜播放器"
-    val bufferedMs = remember(state.bufferedMs, state.positionMs, diagnostics.demuxerCacheDuration, durationMs) {
-        if (state.bufferedMs > 0L) {
-            state.bufferedMs.coerceIn(0L, durationMs)
-        } else {
-            val sec = diagnostics.demuxerCacheDuration.toDoubleOrNull() ?: 0.0
-            (state.positionMs + (sec * 1000.0).toLong()).coerceIn(0L, durationMs)
-        }
-    }
-
     val hasActiveAssTrack by controller.media3Engine.hasActiveAssTrack.collectAsState()
     val useContainerAspect = activeEngineType == EngineType.MEDIA3 && !state.gpuScalesVideo
     val glassEnabled = com.prism.player.ui.components.LocalGlassOptions.current.enabled
     val videoFrost = rememberVideoFrost(
         source = state.currentSource?.uri,
         visible = glassEnabled && (showControls || menuPage != null || gestureMode != GestureMode.NONE || isDraggingSlider || activeSegment != null || pendingSkipUndo != null) && !isScreenLocked && !isInPipMode,
-        playing = state.isPlaying,
         snapshotKey = menuPage ?: (if (gestureMode != GestureMode.NONE) "hud_$gestureMode" else if (showControls) "controls" else if (activeSegment != null) "skip" else if (pendingSkipUndo != null) "skip_undo" else null)
     )
     val videoBackdrop = rememberVideoFrostBackdrop(videoFrost)
@@ -1322,7 +1338,7 @@ fun PlayerScreen(
                     videoH = state.videoHeight,
                     pixelRatio = state.videoPixelWidthHeightRatio,
                     scaleMode = videoScaleMode,
-                    videoZoom = surfaceZoom,
+                    videoZoom = if (nativeTransform) 1f else animatedVideoZoom,
                     rotationDeg = if (nativeTransform) 0 else videoRotationDeg.toInt(),
                     mirrorX = if (nativeTransform) false else videoMirrorX,
                     subPosPct = effectiveSubPosPct
@@ -1514,7 +1530,7 @@ fun PlayerScreen(
                 12.dp
             DanmakuOverlay(
                 items = danmakuItems,
-                positionMs = state.positionMs,
+                positionMs = { latestState.positionMs },
                 isPlaying = state.isPlaying,
                 playbackSpeed = if (gestureMode == GestureMode.LONG_PRESS) temporarySpeed else state.speed,
                 opacity = settings.danmakuOpacity,
@@ -1683,7 +1699,7 @@ fun PlayerScreen(
         val isFirstFrameReady = !isResolvingStream && state.currentSource != null && state.firstFrameRendered
         val posterReveal = remember(state.currentSource?.uri, loadingCover?.imageUrl) { Animatable(0f) }
         LaunchedEffect(isFirstFrameReady, state.currentSource?.uri, loadingCover?.imageUrl) {
-            if (isFirstFrameReady && posterReveal.value < 1f) {
+            if (isFirstFrameReady && !loadingCover?.imageUrl.isNullOrBlank() && posterReveal.value < 1f) {
                 repeat(2) { withFrameNanos { } }
                 posterReveal.animateTo(
                     targetValue = 1f,
@@ -1692,7 +1708,8 @@ fun PlayerScreen(
             }
         }
         val activeLoadingCover = loadingCover?.takeIf { it.imageUrl.isNotBlank() }
-        if (activeLoadingCover != null && posterReveal.value < 0.999f) {
+        val coverVisible by remember(posterReveal) { derivedStateOf { posterReveal.value < 0.999f } }
+        if (activeLoadingCover != null && coverVisible) {
             val coverRequest = remember(
                 activeLoadingCover.imageUrl,
                 activeLoadingCover.imageItemId,
@@ -1704,21 +1721,24 @@ fun PlayerScreen(
                 buildAnchorCoverRequest(context, activeLoadingCover)
             }
             val coverPainter = rememberAsyncImagePainter(coverRequest)
-            val r = posterReveal.value.coerceIn(0f, 1f)
-            val smoothR = r * r * (3f - 2f * r)
-            val posterAlpha = 1f - smoothR
-            val blurDp = r * 24f
-            val bloomScale = 1f + 0.045f * r
-            val blurMod = if (blurDp > 0.25f) {
-                Modifier.blur(blurDp.dp, BlurredEdgeTreatment.Rectangle)
-            } else {
-                Modifier
+            // Reuse blur effects during the reveal. Only layer properties change per frame.
+            val density = LocalDensity.current
+            val coverBlur = remember(density) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    List(13) { step ->
+                        val radius = with(density) { (step * 2).dp.toPx() }
+                        if (step == 0) null else BlurEffect(radius, radius, TileMode.Clamp)
+                    }
+                } else emptyList()
             }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(0.8f)
-                    .graphicsLayer { alpha = posterAlpha }
+                    .graphicsLayer {
+                        val r = posterReveal.value.coerceIn(0f, 1f)
+                        alpha = 1f - r * r * (3f - 2f * r)
+                    }
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -1729,10 +1749,11 @@ fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = bloomScale
-                            scaleY = bloomScale
+                            val r = posterReveal.value.coerceIn(0f, 1f)
+                            scaleX = 1f + 0.045f * r
+                            scaleY = scaleX
+                            renderEffect = coverBlur.getOrNull((r * 12f).roundToInt())
                         }
-                        .then(blurMod)
                 )
                 Box(
                     modifier = Modifier
@@ -1933,7 +1954,7 @@ fun PlayerScreen(
             ) {
 
                 Text(
-                    text = formatDuration(displayPosMs),
+                    text = formatDuration(sliderDragMs.toLong()),
                     color = Color.White,
                     fontSize = 27.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1976,7 +1997,7 @@ fun PlayerScreen(
                             CircleShape
                         )
                         .clickable {
-                            val restorePos = state.positionMs.coerceIn(seg.startMs, (seg.endMs - 2000L).coerceAtLeast(seg.startMs))
+                            val restorePos = latestState.positionMs.coerceIn(seg.startMs, (seg.endMs - 2000L).coerceAtLeast(seg.startMs))
                             pendingSkipUndo = SkipUndoState(seg.type, restorePos, System.nanoTime())
                             controller.seekTo(seg.endMs)
                         }
@@ -2166,6 +2187,15 @@ fun PlayerScreen(
                         )
                 )
 
+                val progress = playback.value
+                val displayPosMs = if (isDraggingSlider) sliderDragMs.toLong() else progress.positionMs.coerceIn(0L, durationMs)
+                val bufferedMs = if (progress.bufferedMs > 0L) {
+                    progress.bufferedMs.coerceIn(0L, durationMs)
+                } else {
+                    val sec = diagnostics.demuxerCacheDuration.toDoubleOrNull() ?: 0.0
+                    (progress.positionMs + (sec * 1000.0).toLong()).coerceIn(0L, durationMs)
+                }
+
                 // 左下角精简媒体信息：内核 · 封装类型 · 视频帧率 · 码率
                 val compactSpecSummary = remember(
                     activeEngineType,
@@ -2240,17 +2270,19 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             if (!logoUrl.isNullOrBlank() && !logoLoadFailed) {
-                                val logoModel = if (!logoItemId.isNullOrBlank()) {
-                                    ImageCacheHelper.buildCachedImageRequest(
-                                        context = context,
-                                        url = logoUrl,
-                                        itemId = logoItemId,
-                                        imageType = "logo",
-                                        imageTag = logoTag,
-                                        sizeTier = "w720"
-                                    )
-                                } else logoUrl
+                                val logoModel = remember(context, logoUrl, logoItemId, logoTag) {
+                                    if (!logoItemId.isNullOrBlank()) {
+                                        ImageCacheHelper.buildCachedImageRequest(context, logoUrl, logoItemId, "logo", logoTag, "w720")
+                                    } else logoUrl
+                                }
+                                var logoBitmap by remember(logoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
                                 var invertLogoToWhite by remember(logoUrl) { mutableStateOf(false) }
+                                LaunchedEffect(logoBitmap) {
+                                    val bitmap = logoBitmap ?: return@LaunchedEffect
+                                    invertLogoToWhite = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        isDarkLogo(bitmap)
+                                    }
+                                }
                                 val whiteInvertFilter = remember {
                                     androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                                         androidx.compose.ui.graphics.ColorMatrix(
@@ -2269,38 +2301,8 @@ fun PlayerScreen(
                                     contentScale = ContentScale.Fit,
                                     alignment = Alignment.CenterStart,
                                     colorFilter = if (invertLogoToWhite) whiteInvertFilter else null,
-                                    onSuccess = { state ->
-                                        val dr = state.result.drawable
-                                        val rawBmp = (dr as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                                        val bmp = if (rawBmp != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && rawBmp.config == android.graphics.Bitmap.Config.HARDWARE) {
-                                            runCatching { rawBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                                        } else rawBmp
-                                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                                            val sx = (bmp.width / 24).coerceAtLeast(1)
-                                            val sy = (bmp.height / 12).coerceAtLeast(1)
-                                            var sumLum = 0.0
-                                            var count = 0
-                                            var y = 0
-                                            while (y < bmp.height) {
-                                                var x = 0
-                                                while (x < bmp.width) {
-                                                    val c = bmp.getPixel(x, y)
-                                                    val a = (c ushr 24) and 0xFF
-                                                    if (a > 120) {
-                                                        val r = (c ushr 16) and 0xFF
-                                                        val g = (c ushr 8) and 0xFF
-                                                        val b = c and 0xFF
-                                                        sumLum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-                                                        count++
-                                                    }
-                                                    x += sx
-                                                }
-                                                y += sy
-                                            }
-                                            if (count > 8 && (sumLum / count) < 0.24) {
-                                                invertLogoToWhite = true
-                                            }
-                                        }
+                                    onSuccess = { result ->
+                                        logoBitmap = (result.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                                     },
                                     onError = { logoLoadFailed = true },
                                     modifier = Modifier
@@ -2383,8 +2385,8 @@ fun PlayerScreen(
                                 }.getOrNull()
                             }
                             val prefetchBadge = com.prism.player.core.player.DiskPrefetchLogic.formatCompactPrefetchBadge(
-                                cachedBytes = state.diskCachedBytes,
-                                isActive = state.diskCacheActive
+                                cachedBytes = progress.diskCachedBytes,
+                                isActive = progress.diskCacheActive
                             )
                             if (serverLabel.isNotBlank() || prefetchBadge.isNotBlank()) Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2634,9 +2636,9 @@ fun PlayerScreen(
                             valueMs = displayPosMs,
                             durationMs = state.durationMs,
                             bufferedMs = bufferedMs,
-                            diskCachedMs = state.diskCachedMs,
-                            diskCachedRanges = state.diskCachedRanges,
-                            diskCacheActive = state.diskCacheActive,
+                            diskCachedMs = progress.diskCachedMs,
+                            diskCachedRanges = progress.diskCachedRanges,
+                            diskCacheActive = progress.diskCacheActive,
                             isDragging = isDraggingSlider,
                             onSeekPreview = {
                                 isDraggingSlider = true
@@ -3738,10 +3740,9 @@ fun PlayerScreen(
             }
         }
 
-        // 底部右下就近展开 iOS 磨砂浮窗（资源 / 选集 / 音轨 / 字幕 / 倍速）
-        // 底部上拉横向 16:9 缩略图选集条（参考 CapyPlayer 底部抬升交互）
+        // 窄屏保留横向缩略图，宽屏从选集按钮展开双栏浮窗。
         AnimatedVisibility(
-            visible = menuPage == PlayerMenuPage.EPISODES && !isInPipMode,
+            visible = menuPage == PlayerMenuPage.EPISODES && !useEpisodePanel && !isInPipMode,
             enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) { it } + fadeIn(tween(200)),
             exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
             modifier = Modifier
@@ -3895,9 +3896,11 @@ fun PlayerScreen(
             }
         }
 
-        val bottomMenuPage = menuPage?.takeIf { it.anchorBottom && it != PlayerMenuPage.EPISODES }
-        val localDensity = androidx.compose.ui.platform.LocalDensity.current
-        val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
+        val bottomMenuPage = menuPage?.takeIf {
+            it.anchorBottom && !isInPipMode && (it != PlayerMenuPage.EPISODES || useEpisodePanel)
+        }
+        val localDensity = LocalDensity.current
+        val screenWidthDp = adaptive.screenWidthDp.toFloat()
         val speedEndPadDp = remember(renderedBottomMenu, bottomOrigin, screenWidthDp) {
             if (renderedBottomMenu == PlayerMenuPage.SPEED && bottomOrigin != null) {
                 val screenWidthPx = screenWidthDp * localDensity.density
@@ -4202,54 +4205,58 @@ fun PlayerScreen(
                         }
                     }
 
-                    PlayerMenuPage.EPISODES -> PlayerFloatingPanel(videoBackdrop,
-                        title = "选集",
-                        width = 286.dp,
+                    PlayerMenuPage.EPISODES -> PlayerFloatingPanel(
+                        videoBackdrop,
+                        title = "选集 · 共 ${playlist.size} 集",
+                        width = (screenWidthDp * 0.72f).dp.coerceIn(520.dp, 680.dp),
                         maxHeight = (screenHeightDp * 0.64f).dp,
-                        showHeader = false,
                         onClose = { menuPage = null }
                     ) {
-                        val playEpFn = onPlayEpisode
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            PanelSectionLabel("选集 · 共 ${playlist.size} 集")
-                            LazyColumn(
-                                state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)),
-                                modifier = Modifier.heightIn(max = 260.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                items(playlist, key = { it.id }) { ep ->
-                                    val isCur = ep.id == state.currentSource?.mediaItemId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.10f)).border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                                            .background(if (isCur) IceCyan.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                playEpFn?.invoke(ep)
-                                                menuPage = null
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "E${ep.episodeNumber?.toString()?.padStart(2, '0') ?: "--"}",
-                                            color = if (isCur) Color.White else Color.White.copy(alpha = 0.56f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            style = tnumStyle
-                                        )
-                                        Text(
-                                            text = ep.name,
-                                            color = if (isCur) Color.White else Color.White.copy(alpha = 0.86f),
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isCur) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    }
+                        val epGridState = rememberLazyGridState(
+                            initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(episodeColumns),
+                            state = epGridState,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(playlist.size, key = { playlist[it].id }) { index ->
+                                val ep = playlist[index]
+                                val isCur = ep.id == state.currentSource?.mediaItemId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                        .background(if (isCur) IceCyan.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onPlayEpisode?.invoke(ep)
+                                            menuPage = null
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "E${ep.episodeNumber?.toString()?.padStart(2, '0') ?: "--"}",
+                                        color = if (isCur) Color.White else Color.White.copy(alpha = 0.56f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = tnumStyle
+                                    )
+                                    Text(
+                                        text = ep.name,
+                                        color = if (isCur) Color.White else Color.White.copy(alpha = 0.86f),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isCur) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }
@@ -4713,17 +4720,17 @@ fun PlayerScreen(
                         dismissedErrorForUri = null
                         showDiagDialog = false
                         val next = if (activeEngineType == EngineType.MPV) EngineType.MEDIA3 else EngineType.MPV
-                        controller.retryWithEngine(next, state.positionMs)
+                        controller.retryWithEngine(next, latestState.positionMs)
                     })
                     GlassChip("硬解兼容重试", false, {
                         dismissedErrorForUri = null
                         showDiagDialog = false
-                        controller.retryWithEngine(EngineType.MPV, state.positionMs, HwdecMode.MEDIACODEC_COPY)
+                        controller.retryWithEngine(EngineType.MPV, latestState.positionMs, HwdecMode.MEDIACODEC_COPY)
                     })
                     GlassChip("纯软解重试", false, {
                         dismissedErrorForUri = null
                         showDiagDialog = false
-                        controller.retryWithEngine(EngineType.MPV, state.positionMs, HwdecMode.SOFTWARE)
+                        controller.retryWithEngine(EngineType.MPV, latestState.positionMs, HwdecMode.SOFTWARE)
                     })
                     GlassChip("关闭", false, {
                         dismissedErrorForUri = state.currentSource?.uri
@@ -5409,4 +5416,23 @@ private fun List<com.prism.player.core.danmaku.DanmakuEpisodeCandidate>.anyIndex
         if ((number ?: (index + 1)) == targetEpisode) return true
     }
     return false
+}
+
+private fun isDarkLogo(source: android.graphics.Bitmap): Boolean {
+    val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        source.config == android.graphics.Bitmap.Config.HARDWARE
+    ) {
+        runCatching { source.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return false
+    } else source
+    var sum = 0.0
+    var count = 0
+    for (y in 0 until bitmap.height step (bitmap.height / 12).coerceAtLeast(1)) {
+        for (x in 0 until bitmap.width step (bitmap.width / 24).coerceAtLeast(1)) {
+            val c = bitmap.getPixel(x, y)
+            if ((c ushr 24) <= 120) continue
+            sum += 0.2126 * ((c ushr 16) and 255) + 0.7152 * ((c ushr 8) and 255) + 0.0722 * (c and 255)
+            count++
+        }
+    }
+    return count > 8 && sum / (count * 255.0) < 0.24
 }

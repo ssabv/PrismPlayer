@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,6 +112,8 @@ import com.prism.player.ui.components.PlayerTransitionPhase
 import com.prism.player.ui.components.PlayerTransitionState
 import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.PrismBottomDock
+import com.prism.player.ui.components.PrismNavigationRail
+import com.prism.player.ui.components.PrismRailWidth
 import com.prism.player.ui.components.PrismTab
 import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
 import com.prism.player.ui.components.freezeWhenHidden
@@ -135,6 +138,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+// Only transitions, PiP and the queue need playback changes at the app level.
+private data class PlaybackShellState(
+    val currentSource: MediaSource?,
+    val isPlaying: Boolean,
+    val firstFrameRendered: Boolean,
+    val videoWidth: Int,
+    val videoHeight: Int
+)
 
 private fun resolvePlayerOrientation(pref: PlayerOrientation): Int = when (pref) {
     PlayerOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -191,6 +203,8 @@ class MainActivity : ComponentActivity() {
             PrismTheme(themeMode = settings.themeMode, visualStyle = settings.visualStyle) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.prism.player.ui.screens.LocalPosterSettings provides settings,
+                    com.prism.player.ui.theme.LocalTabletModeEnabled provides
+                        com.prism.player.ui.theme.rememberTabletModeEnabled(settings.tabletMode),
                     com.prism.player.ui.theme.LocalAmbientOptions provides com.prism.player.ui.theme.AmbientOptions(
                         settings.ambientMode, settings.ambientFade / 100f, settings.ambientBlur
                     ),
@@ -448,12 +462,17 @@ private fun PrismApp(
     }
 
     val pendingRequest by launchRequestFlow.collectAsStateWithLifecycle()
-    val state by controller.state.collectAsStateWithLifecycle()
-    val diagnostics by controller.diagnostics.collectAsStateWithLifecycle()
+    val playback = controller.state.collectAsStateWithLifecycle()
+    val state by remember(playback) {
+        derivedStateOf {
+            with(playback.value) {
+                PlaybackShellState(currentSource, isPlaying, firstFrameRendered, videoWidth, videoHeight)
+            }
+        }
+    }
     val renderConfig by controller.renderConfig.collectAsStateWithLifecycle()
     val activeEngineType by controller.activeEngineType.collectAsStateWithLifecycle()
     val capabilities by controller.mpvCapabilities.collectAsStateWithLifecycle()
-    val logs by controller.logs.collectAsStateWithLifecycle()
     val recentItems by controller.recentItems.collectAsStateWithLifecycle()
 
     val servers by serverStore.servers.collectAsStateWithLifecycle()
@@ -593,8 +612,8 @@ private fun PrismApp(
         if (stopReportedForCurrentSession) return
         val src = controller.currentOriginalSource() ?: return
         stopReportedForCurrentSession = true
-        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
-        val durMs = state.durationMs
+        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
+        val durMs = controller.state.value.durationMs
         serverStore.reportPlaybackStoppedAndRefresh(
             source = src,
             itemHint = activePlayingItem,
@@ -654,6 +673,7 @@ private fun PrismApp(
     androidx.activity.compose.BackHandler(enabled = showDownloadsScreen && !inPlayerScreen) {
         showDownloadsScreen = false
     }
+    val adaptiveInfo = rememberPrismAdaptiveInfo()
     var isDockCollapsed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val collapseThresholdPx = with(density) { 56.dp.toPx() }
@@ -692,7 +712,7 @@ private fun PrismApp(
         }
     }
 
-    LaunchedEffect(selectedTab, settings.autoCollapseDockOnScroll) {
+    LaunchedEffect(selectedTab, settings.autoCollapseDockOnScroll, adaptiveInfo.useNavigationRail) {
         isDockCollapsed = false
         accumulatedScrollY = 0f
     }
@@ -710,7 +730,7 @@ private fun PrismApp(
             progressTick++
             if (progressTick >= 3) {
                 progressTick = 0
-                val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
+                val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
                 serverStore.reportPlaybackProgress(
                     controller.currentOriginalSource(),
                     posMs,
@@ -725,7 +745,7 @@ private fun PrismApp(
         val src = state.currentSource ?: return@LaunchedEffect
         if (!inPlayerScreen || src.serverId.isNullOrBlank() || src.mediaItemId.isNullOrBlank()) return@LaunchedEffect
         stopReportedForCurrentSession = false
-        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
+        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
         serverStore.reportPlaybackStart(src, activePlayingItem, posMs)
     }
 
@@ -753,17 +773,17 @@ private fun PrismApp(
         com.prism.player.core.metadata.RatingProvider.setTmdbBaseUrl(settings.tmdbApiBaseUrl)
     }
 
-    val adaptiveInfo = rememberPrismAdaptiveInfo(tabletModeEnabled = settings.tabletMode)
-    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen, settings.tabletMode) {
-        if (!inPipMode && !inPlayerScreen && activeFlight == null && !activity.isInMultiWindowMode) {
-            activity.requestedOrientation = if (settings.tabletMode) {
+    val multiWindow = activity.isInMultiWindowMode
+    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen, adaptiveInfo.tabletModeEnabled, multiWindow) {
+        if (multiWindow || inPipMode) return@LaunchedEffect
+        if (!inPlayerScreen && activeFlight == null) {
+            activity.requestedOrientation = if (adaptiveInfo.tabletModeEnabled) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
         if (activeFlight?.phase == PlaybackTransitionPhase.PLAYING &&
-            !inPipMode &&
             activeFlight?.anchor?.coverFlight != true
         ) {
             activity.requestedOrientation = resolvePlayerOrientation(settings.playerOrientation)
@@ -845,13 +865,14 @@ private fun PrismApp(
             val validAnchor = anchor?.takeIf { it.bounds.isValidPlaybackAnchor(windowSize) }
             val coverFlight = validAnchor?.coverFlight == true
             val isExplicitPortrait = settings.playerOrientation == PlayerOrientation.PORTRAIT
-            val targetOrientation = if (coverFlight && !isExplicitPortrait) {
+            val forceCoverLandscape = coverFlight && !adaptiveInfo.tabletModeEnabled
+            val targetOrientation = if (forceCoverLandscape && !isExplicitPortrait) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 resolvePlayerOrientation(settings.playerOrientation)
             }
             val wantsLandscape = !isExplicitPortrait && (
-                coverFlight ||
+                forceCoverLandscape ||
                     settings.playerOrientation == PlayerOrientation.SENSOR_LANDSCAPE ||
                     settings.playerOrientation == PlayerOrientation.AUTO_LANDSCAPE
                 )
@@ -934,14 +955,18 @@ private fun PrismApp(
             val windowSize = rootWindowSize
             val validAnchor = anchor?.takeIf { it.bounds.isValidPlaybackAnchor(windowSize) }
             val coverFlight = validAnchor?.coverFlight == true
+            val forceCoverLandscape = coverFlight && !adaptiveInfo.tabletModeEnabled &&
+                settings.playerOrientation != PlayerOrientation.PORTRAIT
             val flight = PlaybackFlight(
                 anchor = validAnchor,
                 portraitSize = windowSize,
-                rotate90 = coverFlight &&
+                rotate90 = coverFlight && (forceCoverLandscape ||
+                    settings.playerOrientation == PlayerOrientation.AUTO_LANDSCAPE ||
+                    settings.playerOrientation == PlayerOrientation.SENSOR_LANDSCAPE) &&
                     !activity.isInMultiWindowMode &&
                     !inPipMode &&
                     windowSize.height > windowSize.width,
-                targetOrientation = if (coverFlight) {
+                targetOrientation = if (forceCoverLandscape) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 } else {
                     resolvePlayerOrientation(settings.playerOrientation)
@@ -1004,7 +1029,7 @@ private fun PrismApp(
     }
 
     val switchPlayerVersion: (MediaVersionOption) -> Unit = { ver ->
-        val currentPosMs = state.positionMs
+        val currentPosMs = controller.state.value.positionMs
         activePlayerVersionId = ver.id
         activePlayingItem = ver.item
         stopReportedForCurrentSession = false
@@ -1082,8 +1107,7 @@ private fun PrismApp(
         Box(modifier = Modifier.fillMaxSize().freezeWhenHidden(hideUnderlyingPages)) {
             var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
             androidx.compose.runtime.CompositionLocalProvider(
-                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette,
-                com.prism.player.ui.theme.LocalTabletModeEnabled provides settings.tabletMode
+                com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette
             ) {
             // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
             val shellSlide = remember { com.prism.player.ui.components.PushParent() }
@@ -1102,8 +1126,18 @@ private fun PrismApp(
                         shape = if (r > 0.005f) RoundedCornerShape((24f * r).dp) else RectangleShape
                     }
             ) {
-            Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).nestedScroll(dockScrollConnection)) {
-            Box(modifier = Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+            val dockScroll = if (adaptiveInfo.useNavigationRail) Modifier else Modifier.nestedScroll(dockScrollConnection)
+            Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).then(dockScroll)) {
+            // 单栏设置子页面与服务器独立编辑页隐藏主导航。
+            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen && !adaptiveInfo.useSplitPane) ||
+                (selectedTab == PrismTab.RESOURCES && resourceEditorOpen)
+            val showRail = !hideDock && adaptiveInfo.useNavigationRail
+            val tabLayout = when {
+                showRail -> Modifier.navigationBarsPadding().padding(start = PrismRailWidth)
+                !hideDock && settings.enableLiquidGlass -> Modifier.layerBackdrop(backdrop)
+                else -> Modifier
+            }
+            Box(modifier = Modifier.fillMaxSize().then(tabLayout)) {
                 val tabDur = (settings.transitionDurationMs * 0.6f).toInt().coerceIn(170, 280)
                 AnimatedContent(
                     targetState = selectedTab,
@@ -1134,6 +1168,9 @@ private fun PrismApp(
                         serverResumeItems = serverResumeItems,
                         isHomePullRefreshing = serverStore.homePullRefreshing.collectAsStateWithLifecycle().value,
                         heroPosterVisible = heroPosterVisible,
+                        homeActive = selectedTab == PrismTab.LIBRARY && !isPlayerOrTransitionActive &&
+                            detailEntries.isEmpty() && browseView == null && !continueWatchingOpen &&
+                            !showDownloadsScreen && !showSearchDialog,
                         onSelectServer = { serverStore.selectServer(it) },
                         onRefreshServer = { serverStore.refreshActiveServer(forceRefreshHero = true) },
                         onUpdateServerHomeLayout = { serverId, layoutPrefs ->
@@ -1236,7 +1273,7 @@ private fun PrismApp(
                         activeEngineType = activeEngineType,
                         renderConfig = renderConfig,
                         capabilities = capabilities,
-                        logs = logs,
+                        logs = controller.logs.collectAsStateWithLifecycle().value,
                         initialCategory = pendingSettingsCategory,
                         onConsumeInitialCategory = { pendingSettingsCategory = null },
                         onSubPageChanged = { settingsSubPageOpen = it },
@@ -1271,10 +1308,15 @@ private fun PrismApp(
                 }
             }
 
-            // 模块五：设置二级子页面（仅手机单栏模式）与服务器独立编辑页统一隐藏主导航栏
-            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen && !adaptiveInfo.useSplitPane) ||
-                (selectedTab == PrismTab.RESOURCES && resourceEditorOpen)
-            if (!hideDock) {
+            if (showRail) {
+                PrismNavigationRail(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                    showSearchOrb = settings.showSearchOrb,
+                    onSearchClick = { showSearchDialog = true },
+                    modifier = Modifier.align(Alignment.CenterStart).navigationBarsPadding()
+                )
+            } else if (!hideDock) {
                 PrismBottomDock(
                     selectedTab = selectedTab,
                     onSelectTab = { selectedTab = it },
@@ -1629,12 +1671,10 @@ private fun PrismApp(
         if (inPlayerScreen) {
             PlayerScreen(
                 controller = controller,
-                state = state,
-                diagnostics = diagnostics,
+                playback = playback,
                 renderConfig = renderConfig,
                 activeEngineType = activeEngineType,
                 capabilities = capabilities,
-                logs = logs,
                 initialShowHud = settings.defaultShowHud,
                 settings = settings,
                 onUpdateSettings = { transform -> prefs.update(transform) },
@@ -1658,7 +1698,7 @@ private fun PrismApp(
                             .any { failure.contains(it, true) }) return@retry false
                     val srv = servers.firstOrNull { it.id == original.serverId } ?: return@retry false
                     if (srv.backupUrls.isEmpty() || srv.publicServerId.isBlank()) return@retry false
-                    val resumeAt = maxOf(state.positionMs, controller.currentExactPositionMs(), 0L)
+                    val resumeAt = maxOf(controller.state.value.positionMs, controller.currentExactPositionMs(), 0L)
                     val engine = activeEngineType
                     val replacement = serverStore.recoverLine(srv, item, original) ?: return@retry false
                     if (controller.currentOriginalSource()?.uri != original.uri || controller.state.value.errorMessage != failure ||
@@ -1713,6 +1753,7 @@ private fun PrismApp(
                     controller.pause()
                 },
                 onCaptureLastFrame = {
+                    val diagnostics = controller.diagnostics.value
                     val canCapture = com.prism.player.core.player.ExitFrameCapturePolicy.shouldCaptureLastFrame(
                         firstFrameRendered = state.firstFrameRendered,
                         hdrHint = activePlayingItem?.techSpecs?.hdrLabel ?: state.currentSource?.hdrTag,
