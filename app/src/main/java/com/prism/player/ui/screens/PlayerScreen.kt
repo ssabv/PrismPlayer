@@ -194,6 +194,9 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -881,6 +884,19 @@ fun PlayerScreen(
 
     // 控制栏出现时自动避让字幕（MPV 与 Media3 共用持久化 settings.subBottomMargin，切换内核完全同步）
     val controlsVisible = (showControls || menuPage != null) && !isScreenLocked && !isInPipMode
+    val controlsGraphicsLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    DisposableEffect(frameCapturer, controlsGraphicsLayer) {
+        frameCapturer?.controlsLayer = controlsGraphicsLayer
+        onDispose {
+            if (frameCapturer?.controlsLayer === controlsGraphicsLayer) {
+                frameCapturer.controlsLayer = null
+            }
+            frameCapturer?.controlsVisible = false
+        }
+    }
+    SideEffect {
+        frameCapturer?.controlsVisible = controlsVisible
+    }
     val persistedSubPosPct = SubtitleTimingAndLayoutMath.bottomMarginPxToSubPos(settings.subBottomMargin)
     val effectiveSubPosPct = if (settings.subAvoidControls && controlsVisible) {
         (persistedSubPosPct - 14).coerceAtLeast(50)
@@ -2105,9 +2121,6 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.34f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -2127,7 +2140,16 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize().zIndex(2f)
         ) {
             val chromeScope = this
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        controlsGraphicsLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(controlsGraphicsLayer)
+                    }
+            ) {
             Box(Modifier.fillMaxSize().then(if (!showControls || menuPage != null || isScreenLocked) {
                 Modifier.pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -2571,9 +2593,6 @@ fun PlayerScreen(
                             .displayCutoutPadding()
                             .padding(start = 24.dp)
                             .size(48.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.34f))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null

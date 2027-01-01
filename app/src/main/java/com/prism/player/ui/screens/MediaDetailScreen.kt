@@ -401,21 +401,53 @@ fun MediaDetailScreen(
     }
     val recommendedVersionId = if (hasActiveSortPrefs) ranked.firstOrNull()?.id else null
     val selectedVersion = ranked.firstOrNull { it.id == manualVersionId } ?: ranked.firstOrNull()
+    suspend fun scrollEpisodeToCenter(idx: Int) {
+        if (idx <= 0) {
+            episodesRowState.scrollToItem(0)
+            return
+        }
+        episodesRowState.scrollToItem(idx)
+        androidx.compose.runtime.withFrameNanos { }
+        val info = episodesRowState.layoutInfo
+        val viewportWidth = info.viewportEndOffset - info.viewportStartOffset
+        val itemSize = info.visibleItemsInfo.firstOrNull { it.index == idx }?.size
+            ?: info.visibleItemsInfo.firstOrNull()?.size
+            ?: 0
+        if (viewportWidth > 0 && itemSize > 0) {
+            val centerOffset = -((viewportWidth - itemSize) / 2).coerceAtLeast(0)
+            episodesRowState.scrollToItem(idx, scrollOffset = centerOffset)
+        }
+    }
+
+    var autoCenteredSeasonKey by remember(item.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(episodes) {
         if (isSeries && episodes.isNotEmpty()) {
+            val seasonKey = "$selectedSeasonIdx:${episodes.firstOrNull()?.id}:${episodes.size}"
             val initIdx = if (!appliedInitialEpisode && !initialEpisodeId.isNullOrBlank()) {
                 episodes.indexOfFirst { it.id == initialEpisodeId }
             } else -1
             if (initIdx >= 0) {
                 selectedEpisode = episodes[initIdx]
                 appliedInitialEpisode = true
-                episodesRowState.scrollToItem(initIdx)
+                autoCenteredSeasonKey = seasonKey
+                scrollEpisodeToCenter(initIdx)
             } else {
                 val latestSelected = selectedEpisode?.let { sel -> episodes.firstOrNull { it.id == sel.id } }
-                selectedEpisode = latestSelected
+                val targetEp = latestSelected
                     ?: episodes.firstOrNull { !it.isPlayed && it.resumeMs > 0L && it.progress < 0.92f }
                     ?: episodes.firstOrNull { !it.isPlayed }
                     ?: episodes.first()
+                selectedEpisode = targetEp
+                if (autoCenteredSeasonKey != seasonKey) {
+                    autoCenteredSeasonKey = seasonKey
+                    val hasHistory = episodes.any { it.isPlayed || it.resumeMs > 0L }
+                    val targetIdx = episodes.indexOfFirst { it.id == targetEp.id }
+                    if (hasHistory && targetIdx > 0) {
+                        scrollEpisodeToCenter(targetIdx)
+                    } else if (targetIdx == 0) {
+                        episodesRowState.scrollToItem(0)
+                    }
+                }
             }
         }
     }
@@ -433,7 +465,7 @@ fun MediaDetailScreen(
         val index = episodes.indexOfFirst { it.id == pick.third }
         if (index >= 0) {
             selectedEpisode = episodes[index]
-            episodesRowState.scrollToItem(index)
+            scrollEpisodeToCenter(index)
             consumePick()
         }
     }
