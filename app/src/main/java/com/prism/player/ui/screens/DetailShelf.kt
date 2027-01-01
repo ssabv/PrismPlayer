@@ -62,6 +62,9 @@ internal fun <T> DetailShelf(
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = inset)) {
         val fitting = ((maxWidth + gap) / (minWidth + gap)).toInt().coerceAtLeast(1)
         val count = columns ?: if (stretch) minOf(entries.size, fitting) else fitting
+        // Center short shelves while keeping the same cell width as a full row.
+        val cells = minOf(count, entries.size)
+        val side = (maxWidth + gap) * ((count - cells) / (2f * count))
         val pageSize = count * 2
         val last = entries.lastIndex / pageSize
         var page by remember(pageSize, itemKey?.invoke(entries.first()) ?: entries.first(), selectedIndex) {
@@ -86,9 +89,6 @@ internal fun <T> DetailShelf(
                 }
             }
             for (row in start until end step count) {
-                // Center short shelves while keeping the same cell width as a full row.
-                val cells = minOf(count, entries.size)
-                val side = (maxWidth + gap) * ((count - cells) / (2f * count))
                 Row(Modifier.fillMaxWidth().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     repeat(cells) { column ->
                         val index = row + column
