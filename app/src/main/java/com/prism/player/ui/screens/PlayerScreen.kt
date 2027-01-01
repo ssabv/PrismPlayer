@@ -3833,7 +3833,7 @@ fun PlayerScreen(
                         Icon(Icons.Rounded.Close, "关闭选集", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
-                val isTabletEpGrid = settings.tabletMode && LocalConfiguration.current.screenWidthDp >= 600
+                val isTabletEpGrid = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().isTabletActive
                 if (isTabletEpGrid) {
                     val epGridCols = if (LocalConfiguration.current.screenWidthDp >= 840) 4 else 3
                     val epGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(

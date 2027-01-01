@@ -55,7 +55,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -68,9 +67,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.kyant.backdrop.backdrops.layerBackdrop
+import com.prism.player.ui.components.CardPlacement
+import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.rememberCardImageRequest
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.prism.player.core.cache.ImageCacheHelper
 import com.prism.player.core.player.RecentPlaybackItem
 import com.prism.player.core.player.formatDuration
 import com.prism.player.core.server.MediaItem
@@ -181,7 +181,7 @@ fun ContinueWatchingBrowseScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(if (embedded) Color.Transparent else background)
-                .layerBackdrop(contentBackdrop)
+                .glassSource(contentBackdrop)
         ) {
             if (!embedded) Row(
                 modifier = Modifier
@@ -211,27 +211,22 @@ fun ContinueWatchingBrowseScreen(
                     Text("暂无继续观看记录", color = textSecondary, fontSize = 14.sp)
                 }
             } else {
+                val adaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(
-                        when {
-                            config.screenWidthDp >= 960 -> 4
-                            config.screenWidthDp >= 680 -> 3
-                            else -> 2
-                        }
-                    ),
+                    columns = if (adaptive.isTabletActive) GridCells.Adaptive(208.dp) else GridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = if (embedded) 112.dp else 28.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(entries, key = { it.key }) { entry ->
-                        var cardRect by remember(entry.key) { mutableStateOf<Rect?>(null) }
+                        val cardPlacement = remember(entry.key) { CardPlacement() }
                         var coverIdx by remember(entry.key, entry.coverCandidates) { androidx.compose.runtime.mutableIntStateOf(0) }
                         val activeCover = entry.coverCandidates.getOrNull(coverIdx)
                         val activeImageUrl = activeCover?.url.orEmpty()
                         val activeImageType = activeCover?.imageType ?: "backdrop"
                         val activeImageTag = activeCover?.imageTag
-                        fun buildAnchor() = cardRect?.let {
+                        fun buildAnchor() = cardPlacement.bounds()?.let {
                             PlaybackSourceAnchor(
                                 bounds = it,
                                 isCard = true,
@@ -253,7 +248,7 @@ fun ContinueWatchingBrowseScreen(
                                 .fluidGlassPress(pressedScale = 0.975f, squash = 0.025f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(cardSurface)
-                                .onGloballyPositioned { if (it.isAttached) cardRect = it.boundsInWindow() }
+                                .then(cardPlacement.modifier)
                                 .combinedClickable(
                                     onClick = {
                                         val anchor = buildAnchor()
@@ -263,14 +258,14 @@ fun ContinueWatchingBrowseScreen(
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         menuEntry = entry
-                                        menuAnchorRect = cardRect
+                                        menuAnchorRect = cardPlacement.bounds()
                                         showMenu = true
                                     }
                                 )
                         ) {
                             if (activeImageUrl.isNotBlank()) {
                                 AsyncImage(
-                                    model = ImageCacheHelper.buildCachedImageRequest(
+                                    model = rememberCardImageRequest(
                                         context = context,
                                         url = activeImageUrl,
                                         itemId = entry.imageItemId,

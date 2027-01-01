@@ -374,9 +374,8 @@ fun EpisodeListScreen(
         }
     }
 
-    val isTabletEpList = com.prism.player.ui.theme.LocalTabletModeEnabled.current && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
-    val epColumns = if (isTabletEpList) 2 else 1
-    val visibleGroupIndex by remember(epColumns, 
+    val epColumns = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().episodeListColumns
+    val visibleGroupIndex by remember(epColumns,
         episodeGroups,
         firstEpisodeLazyIndex,
         stickyHeaderHeightPx,
@@ -801,8 +800,7 @@ fun EpisodeListScreen(
                                                 indication = null
                                             ) {
                                                 if (filteredEpisodes.isEmpty()) return@clickable
-                                                val targetLazyIndex = (firstEpisodeLazyIndex + group.startListIndex)
-                                                    .coerceIn(0, firstEpisodeLazyIndex + filteredEpisodes.lastIndex)
+                                                val targetLazyIndex = firstEpisodeLazyIndex + group.startListIndex / epColumns
                                                 val reqId = ++scrollRequestId
                                                 scrollJob?.cancel()
                                                 programmaticTargetGroup = group.groupIndex
@@ -1252,14 +1250,14 @@ private fun EpisodeMenuOption(
     }
 }
 
-private data class EpisodeRangeGroup(
+internal data class EpisodeRangeGroup(
     val groupIndex: Int,
     val startListIndex: Int,
     val endListIndex: Int,
     val label: String
 )
 
-private fun buildEpisodeRangeGroups(
+internal fun buildEpisodeRangeGroups(
     episodes: List<MediaItem>,
     groupSize: Int = 10
 ): List<EpisodeRangeGroup> {

@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -202,6 +203,8 @@ class MainActivity : ComponentActivity() {
             PrismTheme(themeMode = settings.themeMode, visualStyle = settings.visualStyle) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.prism.player.ui.screens.LocalPosterSettings provides settings,
+                    com.prism.player.ui.theme.LocalTabletModeEnabled provides
+                        com.prism.player.ui.theme.rememberTabletModeEnabled(settings.tabletMode),
                     com.prism.player.ui.theme.LocalAmbientOptions provides com.prism.player.ui.theme.AmbientOptions(
                         settings.ambientMode, settings.ambientFade / 100f, settings.ambientBlur
                     ),
@@ -509,6 +512,7 @@ private fun PrismApp(
     val isServerLoading by serverStore.isLoading.collectAsStateWithLifecycle()
     val serverStatusMessage by serverStore.statusMessage.collectAsStateWithLifecycle()
 
+    val adaptiveInfo = rememberPrismAdaptiveInfo()
     var selectedTab by remember { mutableStateOf(PrismTab.LIBRARY) }
     var settingsSubPageOpen by remember { mutableStateOf(false) }
     var openAddServer by remember { mutableStateOf(false) }
@@ -769,17 +773,17 @@ private fun PrismApp(
         com.prism.player.core.metadata.RatingProvider.setTmdbBaseUrl(settings.tmdbApiBaseUrl)
     }
 
-    val adaptiveInfo = rememberPrismAdaptiveInfo(tabletModeEnabled = settings.tabletMode)
-    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen, settings.tabletMode) {
-        if (!inPipMode && !inPlayerScreen && activeFlight == null && !activity.isInMultiWindowMode) {
-            activity.requestedOrientation = if (settings.tabletMode) {
+    val multiWindow = activity.isInMultiWindowMode
+    LaunchedEffect(activeFlight?.phase, settings.playerOrientation, inPipMode, inPlayerScreen, adaptiveInfo.tabletModeEnabled, multiWindow) {
+        if (multiWindow || inPipMode) return@LaunchedEffect
+        if (!inPlayerScreen && activeFlight == null) {
+            activity.requestedOrientation = if (adaptiveInfo.tabletModeEnabled) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
         if (activeFlight?.phase == PlaybackTransitionPhase.PLAYING &&
-            !inPipMode &&
             activeFlight?.anchor?.coverFlight != true
         ) {
             activity.requestedOrientation = resolvePlayerOrientation(settings.playerOrientation)
@@ -861,13 +865,14 @@ private fun PrismApp(
             val validAnchor = anchor?.takeIf { it.bounds.isValidPlaybackAnchor(windowSize) }
             val coverFlight = validAnchor?.coverFlight == true
             val isExplicitPortrait = settings.playerOrientation == PlayerOrientation.PORTRAIT
-            val targetOrientation = if (coverFlight && !isExplicitPortrait) {
+            val forceCoverLandscape = coverFlight && !adaptiveInfo.tabletModeEnabled
+            val targetOrientation = if (forceCoverLandscape && !isExplicitPortrait) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 resolvePlayerOrientation(settings.playerOrientation)
             }
             val wantsLandscape = !isExplicitPortrait && (
-                coverFlight ||
+                forceCoverLandscape ||
                     settings.playerOrientation == PlayerOrientation.SENSOR_LANDSCAPE ||
                     settings.playerOrientation == PlayerOrientation.AUTO_LANDSCAPE
                 )
@@ -950,14 +955,18 @@ private fun PrismApp(
             val windowSize = rootWindowSize
             val validAnchor = anchor?.takeIf { it.bounds.isValidPlaybackAnchor(windowSize) }
             val coverFlight = validAnchor?.coverFlight == true
+            val forceCoverLandscape = coverFlight && !adaptiveInfo.tabletModeEnabled &&
+                settings.playerOrientation != PlayerOrientation.PORTRAIT
             val flight = PlaybackFlight(
                 anchor = validAnchor,
                 portraitSize = windowSize,
-                rotate90 = coverFlight &&
+                rotate90 = coverFlight && (forceCoverLandscape ||
+                    settings.playerOrientation == PlayerOrientation.AUTO_LANDSCAPE ||
+                    settings.playerOrientation == PlayerOrientation.SENSOR_LANDSCAPE) &&
                     !activity.isInMultiWindowMode &&
                     !inPipMode &&
                     windowSize.height > windowSize.width,
-                targetOrientation = if (coverFlight) {
+                targetOrientation = if (forceCoverLandscape) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 } else {
                     resolvePlayerOrientation(settings.playerOrientation)
@@ -1102,8 +1111,7 @@ private fun PrismApp(
             } else null
             androidx.compose.runtime.CompositionLocalProvider(
                 com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette,
-                com.prism.player.ui.theme.LocalTabletModeEnabled provides settings.tabletMode,
-                androidx.compose.foundation.LocalOverscrollFactory provides overscrollFactory
+                LocalOverscrollFactory provides overscrollFactory
             ) {
             // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
             val shellSlide = remember { com.prism.player.ui.components.PushParent() }

@@ -235,6 +235,11 @@ fun MediaLibraryScreen(
     val screenWidthDp = configuration.screenWidthDp
     val screenHeightDp = configuration.screenHeightDp
     val isTabletLandscape = homeAdaptive.isTabletActive && homeAdaptive.isLandscape
+    val shelfWidth = if (homeAdaptive.isTabletActive) {
+        ((screenWidthDp - 26).dp / homeAdaptive.posterColumns() - 10.dp).coerceIn(128.dp, 160.dp)
+    } else 114.dp
+    val resumeWidth = if (homeAdaptive.isTabletActive) (shelfWidth * 1.85f) else 226.dp
+    val libraryWidth = if (homeAdaptive.isTabletActive) (shelfWidth * 1.5f) else 166.dp
     val isWideHero = isTabletLandscape || settings.heroStyle == com.prism.player.core.settings.HeroStyle.BACKDROP_WIDE
     val rawHeroHeight = if (isTabletLandscape) {
         (screenHeightDp * 0.60f).dp.coerceIn(340.dp, 460.dp)
@@ -1015,7 +1020,7 @@ fun MediaLibraryScreen(
                                     topLeftAlpha = 0.20f
                                 )
                                 Column(
-                                    Modifier.animateItem().width(226.dp)
+                                    Modifier.animateItem().width(resumeWidth)
                                         .combinedClickable(
                                             interactionSource = interactionSource,
                                             indication = null,
@@ -1154,8 +1159,8 @@ fun MediaLibraryScreen(
                                 val progress = if (item.durationMs > 0L) (item.lastPositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                                 Box(
                                     modifier = Modifier
-                                        .width(226.dp)
-                                        .height(124.dp)
+                                        .width(resumeWidth)
+                                        .aspectRatio(16f / 9f)
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(Brush.linearGradient(listOf(Color(0xFF1D2C4D), Color(0xFF0C111E))))
                                         .clickable { onResumeLocalItem(item) }
@@ -1208,7 +1213,7 @@ fun MediaLibraryScreen(
                                 }
                                 Column(
                                     modifier = Modifier
-                                        .width(166.dp)
+                                        .width(libraryWidth)
                                         .clickable { onOpenBrowseView(view) },
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -1296,6 +1301,7 @@ fun MediaLibraryScreen(
                                         items(shelf.items, key = { it.id }) { item ->
                                             PosterShelfCard(
                                                 item = item,
+                                                cardWidth = shelfWidth,
                                                 surface = cardSurface,
                                                 textPrimary = textPrimary,
                                                 textSecondary = textSecondary,
@@ -1756,6 +1762,7 @@ private fun SectionHeaderRow(
 @Composable
 private fun PosterShelfCard(
     item: MediaItem,
+    cardWidth: androidx.compose.ui.unit.Dp,
     surface: Color,
     textPrimary: Color,
     textSecondary: Color,
@@ -1770,8 +1777,7 @@ private fun PosterShelfCard(
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
-            .width(114.dp)
-            .repaintBoundary()
+            .width(cardWidth)
             // 真果冻按压：海报卡片按下时横向略鼓、纵向压扁（统一 5%：横向 -2.5%、纵向 -5.0%），松手带过冲回弹
             .fluidGlassPress(
                 interactionSource = interactionSource,

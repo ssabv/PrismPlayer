@@ -181,14 +181,15 @@ fun LibraryBrowseScreen(
         catch (_: Exception) { failed = true }
         finally { fetching = false }
     }
+    val cols = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().posterColumns(posterColumns)
     val gridState = rememberLazyGridState()
     LaunchedEffect(tab,path) { gridState.scrollToItem(0) }
 
-    // 滑到距离底部剩余 <= 12 项时自动静默加载下一页
-    val shouldLoadMore by remember(items.size, totalCount, isLoading, isLoadingMore) {
+    // 宽屏至少提前两行加载下一页。
+    val shouldLoadMore by remember(items.size, totalCount, isLoading, isLoadingMore, cols) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            items.isNotEmpty() && !isLoading && !isLoadingMore && items.size < totalCount && lastVisible >= items.size - 12
+            items.isNotEmpty() && !isLoading && !isLoadingMore && items.size < totalCount && lastVisible >= items.size - maxOf(12, cols * 2)
         }
     }
     LaunchedEffect(shouldLoadMore,tab) {
@@ -500,11 +501,6 @@ fun LibraryBrowseScreen(
                 var waveTilt by remember(bounceEnabled) { androidx.compose.runtime.mutableFloatStateOf(0f) }
                 val maxOverscrollPx = with(LocalDensity.current) { 58.dp.toPx() }
                 val maxWavePx = with(LocalDensity.current) { 18.dp.toPx() }
-                val cfgWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                val baseCols = posterColumns.coerceIn(2, 4)
-                val cols = if (cfgWidthDp >= 600) {
-                    ((cfgWidthDp - 96) / 145).coerceIn(baseCols, 7)
-                } else baseCols
                 val seenItemIds = remember(view.id, tab, group?.id) { mutableSetOf<String>() }
                 val qBounceConnection = if (!bounceEnabled) null else remember(maxOverscrollPx, maxWavePx) {
                     object : NestedScrollConnection {

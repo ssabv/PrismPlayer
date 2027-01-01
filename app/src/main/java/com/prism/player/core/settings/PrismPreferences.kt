@@ -20,6 +20,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class TabletMode(val label: String) {
+    AUTO("自动"), ON("开启"), OFF("关闭")
+}
+
 enum class HeroStyle(val label: String) {
     POSTER_PORTRAIT("竖屏海报"),
     BACKDROP_WIDE("宽屏剧照")
@@ -92,10 +96,10 @@ data class PrismSettings(
     val controlBlur: Int = 0,
     val glassLens: Int = 100,
     val enableLiquidGlass: Boolean = true,
+    val enableListOverscroll: Boolean = false,
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
-    val tabletMode: Boolean = false,
-    val enableListOverscroll: Boolean = false,
+    val tabletMode: TabletMode = TabletMode.AUTO,
     val transitionDurationMs: Int = 380,
     // Home & Library
     val heroStyle: HeroStyle = HeroStyle.POSTER_PORTRAIT,
@@ -263,10 +267,10 @@ class PrismPreferences(context: Context) {
             put("controlBlur", s.controlBlur)
             put("glassLens", s.glassLens)
             put("enableLiquidGlass", s.enableLiquidGlass)
+            put("enableListOverscroll", s.enableListOverscroll)
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
-            put("tabletMode", s.tabletMode)
-            put("enableListOverscroll", s.enableListOverscroll)
+            put("tabletMode", s.tabletMode.name)
             put("transitionDurationMs", s.transitionDurationMs)
             put("heroStyle", s.heroStyle.name)
             put("posterColumns", s.posterColumns)
@@ -404,10 +408,14 @@ class PrismPreferences(context: Context) {
             controlBlur = obj.optInt("controlBlur", cur.controlBlur).coerceIn(0, 40),
             glassLens = obj.optInt("glassLens", cur.glassLens).coerceIn(0, 150),
             enableLiquidGlass = obj.optBoolean("enableLiquidGlass", cur.enableLiquidGlass),
+            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
-            tabletMode = obj.optBoolean("tabletMode", cur.tabletMode),
-            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
+            tabletMode = when (val mode = obj.optString("tabletMode")) {
+                "true" -> TabletMode.ON
+                "false" -> TabletMode.OFF
+                else -> enumOrDefault(mode, cur.tabletMode)
+            },
             transitionDurationMs = obj.optInt("transitionDurationMs", cur.transitionDurationMs).coerceIn(240, 650),
             heroStyle = enumOrDefault(obj.optString("heroStyle", cur.heroStyle.name), cur.heroStyle),
             posterColumns = obj.optInt("posterColumns", cur.posterColumns).coerceIn(2, 4),
@@ -579,10 +587,14 @@ class PrismPreferences(context: Context) {
             controlBlur = prefs.getInt("controlBlur", 0).coerceIn(0, 40),
             glassLens = prefs.getInt("glassLens", 100).coerceIn(0, 150),
             enableLiquidGlass = prefs.getBoolean("enable_liquid_glass", true),
+            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
-            tabletMode = prefs.getBoolean("tablet_mode", false),
-            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
+            // The old false default was also saved on every unrelated settings edit.
+            tabletMode = enumOrDefault(
+                prefs.getString("tablet_layout", null),
+                if (prefs.getBoolean("tablet_mode", false)) TabletMode.ON else TabletMode.AUTO
+            ),
             transitionDurationMs = prefs.getInt("transition_duration_ms", 380).coerceIn(240, 650),
             heroStyle = enumOrDefault(prefs.getString("hero_style", null), HeroStyle.POSTER_PORTRAIT),
             posterColumns = prefs.getInt("poster_columns", 3).coerceIn(2, 4),
@@ -753,10 +765,10 @@ class PrismPreferences(context: Context) {
             .putInt("controlBlur", s.controlBlur)
             .putInt("glassLens", s.glassLens)
             .putBoolean("enable_liquid_glass", s.enableLiquidGlass)
+            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
-            .putBoolean("tablet_mode", s.tabletMode)
-            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
+            .putString("tablet_layout", s.tabletMode.name)
             .putInt("transition_duration_ms", s.transitionDurationMs.coerceIn(240, 650))
             .putString("hero_style", s.heroStyle.name)
             .putInt("poster_columns", s.posterColumns.coerceIn(2, 4))
