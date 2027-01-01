@@ -164,10 +164,17 @@ fun LibraryBrowseScreen(
     val shown = if (tab == 0) items else sectionItems
     val group = path.lastOrNull()
     fun leave() {
-        if (path.isNotEmpty()) path = path.dropLast(1)
-        else if (tab != 0) tab = 0 else onBack()
+        when {
+            showSearch -> {
+                showSearch = false
+                if (searchQuery.isNotEmpty()) onChangeQuery("")
+            }
+            path.isNotEmpty() -> path = path.dropLast(1)
+            tab != 0 -> tab = 0
+            else -> onBack()
+        }
     }
-    androidx.activity.compose.BackHandler(tab != 0) { leave() }
+    androidx.activity.compose.BackHandler(showSearch || path.isNotEmpty() || tab != 0) { leave() }
     LaunchedEffect(tab, path, request, server?.id) {
         if (tab == 0 || server == null) return@LaunchedEffect
         fetching = true

@@ -1239,7 +1239,9 @@ fun PlayerScreen(
             restoreSystemBrightness()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (!fromRotatingDetail) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (activity != null && !activity.isInMultiWindowMode) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 activity?.window?.let { win ->
                     val ic = WindowCompat.getInsetsController(win, win.decorView)
                     ic.show(WindowInsetsCompat.Type.systemBars())
@@ -1252,7 +1254,7 @@ fun PlayerScreen(
         val win = activity?.window
         if (win != null && !isInPipMode) {
             val ic = WindowCompat.getInsetsController(win, win.decorView)
-            if (!fromRotatingDetail) {
+            if (!fromRotatingDetail && !activity.isInMultiWindowMode) {
                 activity.requestedOrientation = when (settings.playerOrientation) {
                     PlayerOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     PlayerOrientation.AUTO_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
@@ -1266,15 +1268,16 @@ fun PlayerScreen(
         onDispose {}
     }
 
-    BackHandler(enabled = !isInPipMode) {
+    fun navigateBack() {
         when {
             showDiagDialog -> {
                 dismissedErrorForUri = state.currentSource?.uri
                 showDiagDialog = false
             }
             menuPage == PlayerMenuPage.DANMAKU && dmSubPage != DanmakuPanelPage.ROOT -> dmSubPage = DanmakuPanelPage.ROOT
+            menuPage == PlayerMenuPage.SUBTITLE && subSubPage != SubtitlePanelPage.ROOT -> subSubPage = SubtitlePanelPage.ROOT
             menuPage == PlayerMenuPage.TIMER || menuPage == PlayerMenuPage.DIAGNOSTICS ||
-                menuPage == PlayerMenuPage.RESOURCES -> menuPage = null
+                menuPage == PlayerMenuPage.IMAGE_ENHANCE -> menuPage = PlayerMenuPage.MORE
             menuPage != null -> menuPage = null
             else -> {
                 controller.pause()
@@ -1283,6 +1286,7 @@ fun PlayerScreen(
             }
         }
     }
+    BackHandler(enabled = !isInPipMode) { navigateBack() }
 
     val externalSubPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -2269,11 +2273,7 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        PlayerGlassBackButton(backdrop = videoBackdrop) {
-                            controller.pause()
-                            restoreSystemBrightness()
-                            onBack()
-                        }
+                        PlayerGlassBackButton(backdrop = videoBackdrop) { navigateBack() }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {

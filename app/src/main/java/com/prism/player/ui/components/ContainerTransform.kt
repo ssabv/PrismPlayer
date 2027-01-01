@@ -299,6 +299,7 @@ private fun HeroFlightPoster(
  */
 /** Shared 0..1 recession driver so the underlying page shrinks & dims smoothly as a Detail page opens. */
 class DetailRecessionState {
+    internal val slide = PushParent()
     internal var progressProvider by mutableStateOf<(() -> Float)?>(null)
     fun currentProgress(): Float = progressProvider?.invoke()?.coerceIn(0f, 1f) ?: 0f
 }
@@ -315,6 +316,20 @@ fun ContainerTransformStackItem(
     onHeroFallbackExit: (Boolean) -> Unit = {},
     content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean, onHeroTargetBounds: (Rect?) -> Unit) -> Unit
 ) {
+    if (com.prism.player.ui.theme.LocalTabletModeEnabled.current) {
+        var settled by remember(entryKey) { mutableStateOf(false) }
+        HorizontalPushHost(
+            visible = true,
+            modifier = modifier,
+            parent = recessionState?.slide,
+            backEnabled = backEnabled,
+            durationMs = enterDurationMs,
+            onEntered = { settled = true },
+            onDismissFinished = onDismissFinished
+        ) { close -> content(close, settled, {}) }
+        return
+    }
+
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val bgColor = MaterialTheme.colorScheme.background
@@ -424,7 +439,11 @@ fun ContainerTransformStackItem(
 
     if (!isRendered) return
 
-    PredictiveBackHandler(enabled = backEnabled && !isClosing) { progressFlow ->
+    BackHandler(enabled = backEnabled && isClosing) { /* consume repeated back during exit */ }
+    val predictive = LocalPredictiveBackEnabled.current
+    val canClose = backEnabled && !isClosing
+    BackHandler(enabled = canClose && !predictive, onBack = performClose)
+    PredictiveBackHandler(enabled = canClose && predictive) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
                 swipeEdgeDir = if (backEvent.swipeEdge == 0) 1f else -1f
@@ -1083,12 +1102,20 @@ internal fun PlaybackTransition(
         }
     }
 
-    val tabletModeEnabled = com.prism.player.ui.theme.LocalTabletModeEnabled.current
+    val tabletModeEnabled by rememberUpdatedState(com.prism.player.ui.theme.LocalTabletModeEnabled.current)
+    fun restoreOrientation() {
+        if (activity.isInMultiWindowMode || isInPipNow) return
+        activity.requestedOrientation = when {
+            tabletModeEnabled -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED ->
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> flight.previousOrientation
+        }
+    }
     LaunchedEffect(flight.id) {
         val savedRotationAnim = setWindowRotationJumpcut(activity)
         var finishedCleanly = false
         try {
-            val isTabletDevice = tabletModeEnabled
             val expandAnchor = flight.anchor
             val canUseRotate = flight.rotate90 && expandAnchor != null
             val canDirectZoom = !flight.rotate90 &&
@@ -1149,12 +1176,12 @@ internal fun PlaybackTransition(
                     // 2. WAITING_LANDSCAPE：等横屏尺寸生效后立即挂载 PlayerScreen，同图交接 3 帧 + 120ms，
                     // 加载海报与渐进模糊融出全部交给 PlayerScreen 内部承载，保证加载期间控件 100% 可呼出可交互。
                     flight.phase = PlaybackTransitionPhase.WAITING_LANDSCAPE
-                    if (canUseRotate) {
+                    if (canUseRotate && !activity.isInMultiWindowMode && !isInPipNow) {
                         activity.requestedOrientation = flight.targetOrientation
                         withTimeoutOrNull(1000L) {
                             snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
                         }
-                    } else if (!isTabletDevice) {
+                    } else if (!activity.isInMultiWindowMode && !isInPipNow) {
                         activity.requestedOrientation = flight.targetOrientation
                     }
                     if (!flight.cancelRequested || isInPipNow) {
@@ -1197,9 +1224,10 @@ internal fun PlaybackTransition(
                 }
                 flight.hideUnderlying = true
                 setSystemBarsVisible(activity, visible = false)
-                activity.requestedOrientation = flight.targetOrientation
-                if (flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
-                    flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+                val canRotate = !activity.isInMultiWindowMode && !isInPipNow
+                if (canRotate) activity.requestedOrientation = flight.targetOrientation
+                if (canRotate && (flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
+                    flight.targetOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE)
                 ) {
                     withTimeoutOrNull(800L) {
                         snapshotFlow { currentSize to isInPipNow }.first { (sz, pip) -> pip || sz.width > sz.height }
@@ -1237,7 +1265,7 @@ internal fun PlaybackTransition(
             }
             flight.capturedFrame = frozenFrame
 
-            // 4. WAITING_PORTRAIT (seamless full-screen black + frozen frame takeover -> unmount player -> force portrait -> wait isPortrait)
+            // 4. Restore the browsing orientation behind the frozen frame.
             flight.phase = PlaybackTransitionPhase.WAITING_PORTRAIT
             flight.veilAlpha.snapTo(1f)
             flight.progress.snapTo(1f)
@@ -1249,12 +1277,8 @@ internal fun PlaybackTransition(
                 latestUnmount()
             }
             setSystemBarsVisible(activity, visible = true)
-            if (isTabletDevice && !flight.rotate90) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            } else {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            }
-            if (flight.rotate90 && !activity.isInMultiWindowMode && !isInPipNow) {
+            restoreOrientation()
+            if (!tabletModeEnabled && flight.rotate90 && !activity.isInMultiWindowMode && !isInPipNow) {
                 withTimeoutOrNull(1200L) {
                     snapshotFlow { isPortraitNow to currentSize }
                         .first { (portrait, sz) -> portrait && sz.height > sz.width }
@@ -1263,7 +1287,7 @@ internal fun PlaybackTransition(
             flight.hideUnderlying = false
             repeat(3) { withFrameNanos { } }
 
-            // 5. COLLAPSING (only start reverse animation AFTER portrait orientation has settled!)
+            // 5. Only reverse to the original anchor if the window still matches.
             flight.phase = PlaybackTransitionPhase.COLLAPSING
             val anchor = flight.anchor
             val canReverse90 = flight.rotate90 &&
@@ -1302,13 +1326,6 @@ internal fun PlaybackTransition(
             }
 
             flight.capturedFrame = null
-            activity.requestedOrientation = if (!isTabletDevice && flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            } else if (isTabletDevice) {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            } else {
-                flight.previousOrientation
-            }
             flight.phase = PlaybackTransitionPhase.IDLE
             finishedCleanly = true
             latestFinish()
@@ -1324,14 +1341,7 @@ internal fun PlaybackTransition(
                 // Cleanup must also run in an already cancelled composition.
                 flight.hideUnderlying = false
                 setSystemBarsVisible(activity, visible = true)
-                val isTabCleanup = tabletModeEnabled
-                activity.requestedOrientation = if (!isTabCleanup && flight.rotate90 && flight.previousOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                } else if (isTabCleanup) {
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                } else {
-                    flight.previousOrientation
-                }
+                restoreOrientation()
                 flight.phase = PlaybackTransitionPhase.IDLE
                 latestFinish()
             }

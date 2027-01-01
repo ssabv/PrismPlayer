@@ -170,7 +170,7 @@ enum class SettingsCategory(
     val color: Color,
     val keywords: String
 ) {
-    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸 平板"),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸 平板 预测返回"),
     MEDIA_BADGES("媒体徽章", Icons.Rounded.Style, Color(0xFFA855F7), "徽章 杜比视界 HDR 4K Atmos 远程 JSON GitHub 预览"),
     HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 域名 豆瓣 TMDB"),
     PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 方向"),
@@ -675,6 +675,9 @@ private fun SettingsSubPage(
                                 com.prism.player.core.settings.TabletMode.entries.map { Triple(it, it.label, "") }
                             ) { mode ->
                                 onUpdateSettings { it.copy(tabletMode = mode) }
+                            }
+                            SettingSwitchRow("预测返回", "侧滑时预览上一页。关闭后，松手确认才返回上一页", settings.enablePredictiveBack) { enabled ->
+                                onUpdateSettings { it.copy(enablePredictiveBack = enabled) }
                             }
                             SettingSwitchRow("列表边缘回弹", "开启后，列表滑到顶部或底部边缘时会产生拉伸与回弹效果", settings.enableListOverscroll) { v ->
                                 onUpdateSettings { it.copy(enableListOverscroll = v) }

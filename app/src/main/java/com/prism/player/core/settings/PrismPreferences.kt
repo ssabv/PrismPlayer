@@ -100,6 +100,7 @@ data class PrismSettings(
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
     val tabletMode: TabletMode = TabletMode.AUTO,
+    val enablePredictiveBack: Boolean = true,
     val transitionDurationMs: Int = 380,
     // Home & Library
     val heroStyle: HeroStyle = HeroStyle.POSTER_PORTRAIT,
@@ -271,6 +272,7 @@ class PrismPreferences(context: Context) {
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
             put("tabletMode", s.tabletMode.name)
+            put("enablePredictiveBack", s.enablePredictiveBack)
             put("transitionDurationMs", s.transitionDurationMs)
             put("heroStyle", s.heroStyle.name)
             put("posterColumns", s.posterColumns)
@@ -411,6 +413,7 @@ class PrismPreferences(context: Context) {
             enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
+            enablePredictiveBack = obj.optBoolean("enablePredictiveBack", cur.enablePredictiveBack),
             tabletMode = when (val mode = obj.optString("tabletMode")) {
                 "true" -> TabletMode.ON
                 "false" -> TabletMode.OFF
@@ -590,6 +593,7 @@ class PrismPreferences(context: Context) {
             enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
+            enablePredictiveBack = prefs.getBoolean("enable_predictive_back", true),
             // The old false default was also saved on every unrelated settings edit.
             tabletMode = enumOrDefault(
                 prefs.getString("tablet_layout", null),
@@ -769,6 +773,7 @@ class PrismPreferences(context: Context) {
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
             .putString("tablet_layout", s.tabletMode.name)
+            .putBoolean("enable_predictive_back", s.enablePredictiveBack)
             .putInt("transition_duration_ms", s.transitionDurationMs.coerceIn(240, 650))
             .putString("hero_style", s.heroStyle.name)
             .putInt("poster_columns", s.posterColumns.coerceIn(2, 4))
