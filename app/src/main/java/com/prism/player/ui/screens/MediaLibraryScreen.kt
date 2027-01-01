@@ -146,6 +146,9 @@ import com.prism.player.ui.components.GlassMaterialTier
 import com.prism.player.ui.components.PlaybackSourceAnchor
 import com.prism.player.ui.components.LiquidGlassSurface
 import com.prism.player.ui.components.PosterOriginBounds
+import com.prism.player.ui.components.CardPlacement
+import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.rememberCardImageRequest
 import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
@@ -311,9 +314,10 @@ fun MediaLibraryScreen(
     val visibleKey = activeHeroItem?.let { "${it.serverId}:${it.id}:${it.primaryTag}:${it.backdropTag}:$isWideHero" }
     val currentReady = visibleKey != null && visibleKey == readyImage
     val prefetchedHeroKeys = remember(heroIdsKey, isWideHero) { mutableSetOf<String>() }
-    LaunchedEffect(heroIdsKey, isWideHero, currentReady, heroPosterVisible, effectiveShowHero) {
+    LaunchedEffect(heroIdsKey, isWideHero, currentReady, heroPosterVisible, effectiveShowHero, pagerState.settledPage, pagerState.isScrollInProgress) {
         if (!currentReady || !heroPosterVisible || !effectiveShowHero || serverHeroItems.isEmpty()) return@LaunchedEffect
-        kotlinx.coroutines.delay(180L)
+        if (pagerState.isScrollInProgress || pagerState.currentPage != pagerState.settledPage) return@LaunchedEffect
+        kotlinx.coroutines.delay(300L)
         if (!isWideHero && activeHeroItem != null) {
             val detailBackdropUrl = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
                 activeHeroItem.heroBackdropUrl.ifBlank { activeHeroItem.backdropUrl },
@@ -332,7 +336,7 @@ fun MediaLibraryScreen(
         val order = com.prism.player.core.player.HeroPrefetchLogic.orderedPrefetchIndices(
             currentIndex = displayedHeroIdx,
             totalCount = serverHeroItems.size,
-            maxPrefetch = 12
+            maxPrefetch = 4
         )
         order.forEachIndexed { step, idx ->
             val target = serverHeroItems.getOrNull(idx) ?: return@forEachIndexed
@@ -983,7 +987,7 @@ fun MediaLibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(serverResumeItems, key = { it.id }) { item ->
-                                var resumeCardRect by remember { mutableStateOf<Rect?>(null) }
+                                val resumePlacement = remember { CardPlacement() }
                                 val interactionSource = remember { MutableInteractionSource() }
                                 val pressed by interactionSource.collectIsPressedAsState()
                                 val menuOpen = showPosterQuickMenu && quickMenuItem?.id == item.id
@@ -1012,7 +1016,7 @@ fun MediaLibraryScreen(
                                             interactionSource = interactionSource,
                                             indication = null,
                                             onClick = {
-                                                val anchor = resumeCardRect?.let {
+                                                val anchor = resumePlacement.bounds()?.let {
                                                     PlaybackSourceAnchor(
                                                         bounds = it,
                                                         isCard = true,
@@ -1031,7 +1035,7 @@ fun MediaLibraryScreen(
                                             },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val origin = resumeCardRect?.let {
+                                                val origin = resumePlacement.bounds()?.let {
                                                     PosterOriginBounds.fromRect(
                                                         rect = it,
                                                         cornerRadiusDp = 14f,
@@ -1042,7 +1046,7 @@ fun MediaLibraryScreen(
                                                 }
                                                 quickMenuItem = item
                                                 quickMenuOrigin = origin
-                                                quickMenuAnchorRect = resumeCardRect
+                                                quickMenuAnchorRect = resumePlacement.bounds()
                                                 showPosterQuickMenu = true
                                             }
                                         )
@@ -1068,7 +1072,7 @@ fun MediaLibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .repaintBoundary()
-                                                .onGloballyPositioned { if (it.isAttached) resumeCardRect = it.boundsInWindow() }
+                                                .then(resumePlacement.modifier)
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(cardSurface)
                                                 .border(0.55.dp, resumeRim, RoundedCornerShape(14.dp))
@@ -1758,7 +1762,7 @@ private fun PosterShelfCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val poster = remember(item.primaryUrl, item.primaryTag, item.backdropUrl) { mutableStateOf<androidx.compose.ui.graphics.painter.Painter?>(null) }
-    var cardRect by remember { mutableStateOf<Rect?>(null) }
+    val cardPlacement = remember { CardPlacement() }
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
@@ -1774,7 +1778,7 @@ private fun PosterShelfCard(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
-                    val origin = cardRect?.let {
+                    val origin = cardPlacement.bounds()?.let {
                         PosterOriginBounds.fromRect(
                             rect = it,
                             cornerRadiusDp = 15f,
@@ -1787,7 +1791,7 @@ private fun PosterShelfCard(
                 },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val origin = cardRect?.let {
+                    val origin = cardPlacement.bounds()?.let {
                         PosterOriginBounds.fromRect(
                             rect = it,
                             cornerRadiusDp = 15f,
@@ -1796,7 +1800,7 @@ private fun PosterShelfCard(
                             scopeKey = "home_${item.id}"
                         )
                     }
-                    onLongClick(origin, cardRect)
+                    onLongClick(origin, cardPlacement.bounds())
                 }
             )
     ) {
@@ -1804,7 +1808,7 @@ private fun PosterShelfCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .onGloballyPositioned { cardRect = it.boundsInWindow() }
+                .then(cardPlacement.modifier)
                 .clip(RoundedCornerShape(15.dp))
                 .background(surface)
                 .border(
@@ -1818,7 +1822,7 @@ private fun PosterShelfCard(
                 )
         ) {
             AsyncImage(
-                model = ImageCacheHelper.buildCachedImageRequest(
+                model = rememberCardImageRequest(
                     context = context,
                     url = item.primaryUrl.ifBlank { item.backdropUrl },
                     itemId = item.id,

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -691,7 +692,7 @@ fun LiquidGlassCircleButton(
         refractionAmount = refractionAmount + 7.dp * swell,
         borderWidth = borderWidth,
         borderAlpha = borderAlpha,
-        highlightPressed = pressAnim.value > 0.12f,
+        highlightPressed = remember { derivedStateOf { pressAnim.value > 0.12f } }.value,
         pressProgress = { pressAnim.value },
         touchOffset = { touchPoint },
         pressGlowAlpha = if (isDark) 0.30f else 0.36f,
@@ -818,7 +819,7 @@ fun LiquidGlassCapsuleButton(
             refractionAmount = refractionAmount + 6.dp * swell,
             borderWidth = borderWidth,
             borderAlpha = borderAlpha,
-            highlightPressed = pressAnim.value > 0.12f,
+            highlightPressed = remember { derivedStateOf { pressAnim.value > 0.12f } }.value,
             pressProgress = { pressAnim.value },
             touchOffset = { touchPoint },
             pressGlowAlpha = if (isDark) 0.28f else 0.34f,
@@ -1397,7 +1398,7 @@ fun PrismBottomDock(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(barWithTabsBackdrop)
+                    .then(if (enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f) Modifier.layerBackdrop(barWithTabsBackdrop) else Modifier)
             ) {
                 Box(
                     modifier = Modifier

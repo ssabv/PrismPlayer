@@ -23,8 +23,8 @@ android {
         applicationId = "com.prism.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 140
-        versionName = "0.15.122"
+        versionCode = 141
+        versionName = "0.15.123"
         for (name in listOf("FEINIU_SIGN_SECRET", "FEINIU_API_KEY")) {
             val value = localValue(name)
             require(value.matches(Regex("[A-Za-z0-9_+/=.:-]*"))) { "Invalid characters in $name" }

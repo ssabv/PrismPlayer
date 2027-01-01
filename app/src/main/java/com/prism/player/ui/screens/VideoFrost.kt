@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
+import android.os.Looper
 import android.os.HandlerThread
 import android.view.PixelCopy
 import android.view.SurfaceView
@@ -93,70 +94,70 @@ internal fun rememberVideoFrost(
 ): VideoFrost {
     val frost = remember { VideoFrost() }
     val view = frost.surface
-    // 一次性静态截帧模糊（参考 EplayerX 思路）：仅在控条/弹窗打开或切换的那一瞬截一次视频画面并定格，
-    // 不做后台持续逐帧实时模糊，零掉帧开销且呈现真实柔和的画面透色磨砂质感。
-    LaunchedEffect(view, source, visible, snapshotKey) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    // 一次性静态截帧模糊：复用主线程 Handler（回调仅 resume 协程），省去线程创建与冗余位图拷贝
+    LaunchedEffect(view, source, visible, snapshotKey, config.screenWidthDp, config.screenHeightDp) {
         if (view == null || !visible) {
             frost.frame = null
             return@LaunchedEffect
         }
-        val copyThread = HandlerThread("PrismVideoFrostSnap").apply { start() }
-        val handler = Handler(copyThread.looper)
         val xy = IntArray(2)
         val useGpuEffects = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        try {
-            var attempt = 0
-            while (isActive && attempt < 3) {
-                if (!view.isAttachedToWindow || !view.holder.surface.isValid || view.width == 0 || view.height == 0) {
-                    attempt++
-                    delay(80L)
-                    continue
-                }
-                val w = if (useGpuEffects) 160 else 120
-                val maxH = if (useGpuEffects) 260 else 256
-                val minH = if (useGpuEffects) 24 else 16
-                val h = (w * view.height.toFloat() / view.width).roundToInt().coerceIn(minH, maxH)
-                val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-
-                val status = suspendCancellableCoroutine<Int> { cont ->
-                    try {
-                        PixelCopy.request(view, target, { result ->
-                            if (cont.isActive) cont.resume(result)
-                        }, handler)
-                    } catch (_: IllegalArgumentException) {
-                        if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
-                    }
-                }
-
-                if (status == PixelCopy.SUCCESS) {
-                    val processed = withContext(Dispatchers.Default) {
-                        val lumas = computeRegionLumas(target)
-                        val image = if (useGpuEffects) {
-                            target.copy(Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
-                        } else {
-                            soften(target)
-                        }
-                        if (image == null) null else image to lumas
-                    }
-                    if (processed != null && isActive) {
-                        val (image, lumas) = processed
-                        view.getLocationInWindow(xy)
-                        frost.frame = VideoFrost.Sample(
-                            image = image,
-                            origin = IntOffset(xy[0], xy[1]),
-                            size = IntSize(view.width, view.height),
-                            topLeftLuma = lumas.first.coerceIn(0f, 1f),
-                            topRightLuma = lumas.second.coerceIn(0f, 1f),
-                            panelLuma = lumas.third.coerceIn(0f, 1f)
-                        )
-                        break
-                    }
-                }
-                attempt++
-                delay(90L)
+        var captured = false
+        for (attempt in 0 until 3) {
+            if (!isActive) break
+            val vw = view.width
+            val vh = view.height
+            if (!view.isAttachedToWindow || !view.holder.surface.isValid || vw == 0 || vh == 0) {
+                delay(80L)
+                continue
             }
-        } finally {
-            copyThread.quitSafely()
+            val w = if (useGpuEffects) 160 else 120
+            val maxH = if (useGpuEffects) 260 else 256
+            val minH = if (useGpuEffects) 24 else 16
+            val h = (w * vh.toFloat() / vw).roundToInt().coerceIn(minH, maxH)
+            val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+            val status = suspendCancellableCoroutine<Int> { cont ->
+                try {
+                    PixelCopy.request(view, target, { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }, mainHandler)
+                } catch (_: IllegalArgumentException) {
+                    if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
+                }
+            }
+
+            if (status == PixelCopy.SUCCESS) {
+                val processed = withContext(Dispatchers.Default) {
+                    val lumas = computeRegionLumas(target)
+                    val image = if (useGpuEffects) {
+                        target.asImageBitmap()
+                    } else {
+                        soften(target)
+                    }
+                    image to lumas
+                }
+                if (isActive && view.isAttachedToWindow && view.width == vw && view.height == vh) {
+                    val (image, lumas) = processed
+                    view.getLocationInWindow(xy)
+                    frost.frame = VideoFrost.Sample(
+                        image = image,
+                        origin = IntOffset(xy[0], xy[1]),
+                        size = IntSize(vw, vh),
+                        topLeftLuma = lumas.first.coerceIn(0f, 1f),
+                        topRightLuma = lumas.second.coerceIn(0f, 1f),
+                        panelLuma = lumas.third.coerceIn(0f, 1f)
+                    )
+                    captured = true
+                    break
+                }
+            }
+            delay(90L)
+        }
+        if (!captured && isActive) {
+            frost.frame = null
         }
     }
     return frost

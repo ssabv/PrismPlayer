@@ -111,6 +111,7 @@ import com.prism.player.ui.components.PlayerTransitionPhase
 import com.prism.player.ui.components.PlayerTransitionState
 import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.PrismBottomDock
+import com.prism.player.ui.components.glassSource
 import com.prism.player.ui.components.PrismTab
 import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
 import com.prism.player.ui.components.freezeWhenHidden
@@ -1081,9 +1082,13 @@ private fun PrismApp(
         // season, episode, and version selections without landscape reflow or draw overhead.
         Box(modifier = Modifier.fillMaxSize().freezeWhenHidden(hideUnderlyingPages)) {
             var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
+            val overscrollFactory = if (settings.enableListOverscroll) {
+                androidx.compose.foundation.rememberPlatformOverscrollFactory()
+            } else null
             androidx.compose.runtime.CompositionLocalProvider(
                 com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette,
-                com.prism.player.ui.theme.LocalTabletModeEnabled provides settings.tabletMode
+                com.prism.player.ui.theme.LocalTabletModeEnabled provides settings.tabletMode,
+                androidx.compose.foundation.LocalOverscrollFactory provides overscrollFactory
             ) {
             // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
             val shellSlide = remember { com.prism.player.ui.components.PushParent() }
@@ -1103,7 +1108,7 @@ private fun PrismApp(
                     }
             ) {
             Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).nestedScroll(dockScrollConnection)) {
-            Box(modifier = Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+            Box(modifier = Modifier.fillMaxSize().glassSource(backdrop)) {
                 val tabDur = (settings.transitionDurationMs * 0.6f).toInt().coerceIn(170, 280)
                 AnimatedContent(
                     targetState = selectedTab,

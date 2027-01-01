@@ -99,6 +99,8 @@ import com.prism.player.ui.components.LiquidGlassCircleButton
 import com.prism.player.ui.components.LiquidGlassSurface
 import com.prism.player.ui.components.liquidSwellPress
 import com.prism.player.ui.components.prismGlassRimBrush
+import com.prism.player.ui.components.diffusionLayer
+import com.prism.player.ui.components.glassSource
 import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
@@ -372,7 +374,9 @@ fun EpisodeListScreen(
         }
     }
 
-    val visibleGroupIndex by remember(
+    val isTabletEpList = com.prism.player.ui.theme.LocalTabletModeEnabled.current && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val epColumns = if (isTabletEpList) 2 else 1
+    val visibleGroupIndex by remember(epColumns, 
         episodeGroups,
         firstEpisodeLazyIndex,
         stickyHeaderHeightPx,
@@ -382,7 +386,8 @@ fun EpisodeListScreen(
             if (episodeGroups.isEmpty() || filteredEpisodes.isEmpty()) return@derivedStateOf 0
             val visibleItems = listState.layoutInfo.visibleItemsInfo
             if (visibleItems.isEmpty()) return@derivedStateOf 0
-            val lastEpisodeLazyIndex = firstEpisodeLazyIndex + filteredEpisodes.size - 1
+            val epRowCount = if (filteredEpisodes.isEmpty()) 0 else (filteredEpisodes.size + epColumns - 1) / epColumns
+            val lastEpisodeLazyIndex = firstEpisodeLazyIndex + (epRowCount - 1).coerceAtLeast(0)
             if (!listState.canScrollForward &&
                 listState.canScrollBackward &&
                 visibleItems.lastOrNull()?.index == lastEpisodeLazyIndex
@@ -394,7 +399,8 @@ fun EpisodeListScreen(
             } ?: visibleItems.firstOrNull { info ->
                 info.index >= firstEpisodeLazyIndex
             } ?: return@derivedStateOf 0
-            val epListIdx = (anchor.index - firstEpisodeLazyIndex).coerceIn(0, filteredEpisodes.lastIndex)
+            val rowIdx = (anchor.index - firstEpisodeLazyIndex).coerceAtLeast(0)
+            val epListIdx = (rowIdx * epColumns).coerceIn(0, filteredEpisodes.lastIndex)
             (epListIdx / 10).coerceIn(0, episodeGroups.lastIndex)
         }
     }
@@ -469,10 +475,10 @@ fun EpisodeListScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(pageBackdrop)
+                .glassSource(pageBackdrop)
         ) {
             // 列表内玻璃只采样同级背景，避免回读包含自身的页面图层。
-            Box(modifier = Modifier.fillMaxSize().layerBackdrop(bgBackdrop)) {
+            Box(modifier = Modifier.fillMaxSize().glassSource(bgBackdrop)) {
                 // 底层：海报柔光模糊图 + 连续同色系冰雾弥散层
                 if (fallbackBackdrop.isNotBlank()) {
                     AsyncImage(
@@ -483,7 +489,7 @@ fun EpisodeListScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(28.dp) else Modifier)
+                            .diffusionLayer(28.dp)
                     )
                     Box(
                         modifier = Modifier
@@ -874,13 +880,92 @@ fun EpisodeListScreen(
                             }
                         }
                     }
+                } else if (epColumns > 1) {
+                    val epRows = filteredEpisodes.chunked(epColumns)
+                    items(epRows, key = { row -> row.joinToString("_") { it.id } }, contentType = { "episode_row" }) { rowEps ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            rowEps.forEach { ep ->
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(epCardBg)
+                                        .border(0.6.dp, cardRimBrush, RoundedCornerShape(18.dp))
+                                        .clickable(enabled = !isLoading) { onPlayEpisode(ep) }
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    EpisodeThumbnailBox(
+                                        episode = ep,
+                                        fallbackUrl = fallbackBackdrop,
+                                        showDuration = false,
+                                        cornerRadiusDp = 12,
+                                        modifier = Modifier.fillMaxWidth(.40f)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.name.ifBlank { "第 ${ep.episodeNumber ?: "-"} 集" },
+                                            color = textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val subMeta = remember(ep.runtimeMinutes, ep.premiereDate) {
+                                            buildList {
+                                                if (ep.runtimeMinutes > 0) add("${ep.runtimeMinutes}分钟")
+                                                ep.premiereDate?.take(10)?.let { raw ->
+                                                    runCatching { java.time.LocalDate.parse(raw) }.getOrNull()?.let {
+                                                        add("${it.monthValue}月${it.dayOfMonth}日")
+                                                    }
+                                                }
+                                            }.joinToString(" · ")
+                                        }
+                                        if (subMeta.isNotBlank()) {
+                                            Text(
+                                                text = subMeta,
+                                                color = textSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (ep.overview.isNotBlank()) {
+                                            Text(
+                                                text = ep.overview,
+                                                color = textSecondary.copy(alpha = 0.84f),
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 15.5.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (rowEps.size < epColumns) {
+                                repeat(epColumns - rowEps.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    items(filteredEpisodes, key = { it.id }) { ep ->
+                    items(filteredEpisodes, key = { it.id }, contentType = { "episode" }) { ep ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp)
-                                .repaintBoundary()
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(epCardBg)
                                 .border(0.6.dp, cardRimBrush, RoundedCornerShape(18.dp))
@@ -908,14 +993,16 @@ fun EpisodeListScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val subMeta = buildList {
-                                    if (ep.runtimeMinutes > 0) add("${ep.runtimeMinutes}分钟")
-                                    ep.premiereDate?.take(10)?.let { raw ->
-                                        runCatching { java.time.LocalDate.parse(raw) }.getOrNull()?.let {
-                                            add("${it.monthValue}月${it.dayOfMonth}日")
+                                val subMeta = remember(ep.runtimeMinutes, ep.premiereDate) {
+                                    buildList {
+                                        if (ep.runtimeMinutes > 0) add("${ep.runtimeMinutes}分钟")
+                                        ep.premiereDate?.take(10)?.let { raw ->
+                                            runCatching { java.time.LocalDate.parse(raw) }.getOrNull()?.let {
+                                                add("${it.monthValue}月${it.dayOfMonth}日")
+                                            }
                                         }
-                                    }
-                                }.joinToString(" · ")
+                                    }.joinToString(" · ")
+                                }
                                 if (subMeta.isNotBlank()) {
                                     Text(
                                         text = subMeta,

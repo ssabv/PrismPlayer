@@ -95,6 +95,7 @@ data class PrismSettings(
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
     val tabletMode: Boolean = false,
+    val enableListOverscroll: Boolean = false,
     val transitionDurationMs: Int = 380,
     // Home & Library
     val heroStyle: HeroStyle = HeroStyle.POSTER_PORTRAIT,
@@ -265,6 +266,7 @@ class PrismPreferences(context: Context) {
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
             put("tabletMode", s.tabletMode)
+            put("enableListOverscroll", s.enableListOverscroll)
             put("transitionDurationMs", s.transitionDurationMs)
             put("heroStyle", s.heroStyle.name)
             put("posterColumns", s.posterColumns)
@@ -405,6 +407,7 @@ class PrismPreferences(context: Context) {
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
             tabletMode = obj.optBoolean("tabletMode", cur.tabletMode),
+            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
             transitionDurationMs = obj.optInt("transitionDurationMs", cur.transitionDurationMs).coerceIn(240, 650),
             heroStyle = enumOrDefault(obj.optString("heroStyle", cur.heroStyle.name), cur.heroStyle),
             posterColumns = obj.optInt("posterColumns", cur.posterColumns).coerceIn(2, 4),
@@ -579,6 +582,7 @@ class PrismPreferences(context: Context) {
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
             tabletMode = prefs.getBoolean("tablet_mode", false),
+            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
             transitionDurationMs = prefs.getInt("transition_duration_ms", 380).coerceIn(240, 650),
             heroStyle = enumOrDefault(prefs.getString("hero_style", null), HeroStyle.POSTER_PORTRAIT),
             posterColumns = prefs.getInt("poster_columns", 3).coerceIn(2, 4),
@@ -752,6 +756,7 @@ class PrismPreferences(context: Context) {
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
             .putBoolean("tablet_mode", s.tabletMode)
+            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
             .putInt("transition_duration_ms", s.transitionDurationMs.coerceIn(240, 650))
             .putString("hero_style", s.heroStyle.name)
             .putInt("poster_columns", s.posterColumns.coerceIn(2, 4))

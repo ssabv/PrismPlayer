@@ -195,6 +195,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.SideEffect
+import android.os.Build
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawBehind
@@ -1708,7 +1712,8 @@ fun PlayerScreen(
             }
         }
         val activeLoadingCover = loadingCover?.takeIf { it.imageUrl.isNotBlank() }
-        if (activeLoadingCover != null && posterReveal.value < 0.999f) {
+        val coverVisible by remember(posterReveal) { derivedStateOf { posterReveal.value < 0.999f } }
+        if (activeLoadingCover != null && coverVisible) {
             val coverRequest = remember(
                 activeLoadingCover.imageUrl,
                 activeLoadingCover.imageItemId,
@@ -1720,21 +1725,27 @@ fun PlayerScreen(
                 buildAnchorCoverRequest(context, activeLoadingCover)
             }
             val coverPainter = rememberAsyncImagePainter(coverRequest)
-            val r = posterReveal.value.coerceIn(0f, 1f)
-            val smoothR = r * r * (3f - 2f * r)
-            val posterAlpha = 1f - smoothR
-            val blurDp = r * 24f
-            val bloomScale = 1f + 0.045f * r
-            val blurMod = if (blurDp > 0.25f) {
-                Modifier.blur(blurDp.dp, BlurredEdgeTreatment.Rectangle)
-            } else {
-                Modifier
+            val revealDensity = LocalDensity.current
+            val coverBlurSteps = remember(revealDensity) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    List(13) { step ->
+                        if (step == 0) null
+                        else {
+                            val px = with(revealDensity) { (step * 2).dp.toPx() }
+                            androidx.compose.ui.graphics.BlurEffect(px, px, androidx.compose.ui.graphics.TileMode.Clamp)
+                        }
+                    }
+                } else emptyList()
             }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(0.8f)
-                    .graphicsLayer { alpha = posterAlpha }
+                    .graphicsLayer {
+                        val r = posterReveal.value.coerceIn(0f, 1f)
+                        val smoothR = r * r * (3f - 2f * r)
+                        alpha = 1f - smoothR
+                    }
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -1745,10 +1756,15 @@ fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val r = posterReveal.value.coerceIn(0f, 1f)
+                            val bloomScale = 1f + 0.045f * r
                             scaleX = bloomScale
                             scaleY = bloomScale
+                            if (coverBlurSteps.isNotEmpty()) {
+                                val stepIdx = (r * 12f).roundToInt().coerceIn(0, coverBlurSteps.lastIndex)
+                                renderEffect = coverBlurSteps[stepIdx]
+                            }
                         }
-                        .then(blurMod)
                 )
                 Box(
                     modifier = Modifier
@@ -2262,17 +2278,55 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             if (!logoUrl.isNullOrBlank() && !logoLoadFailed) {
-                                val logoModel = if (!logoItemId.isNullOrBlank()) {
-                                    ImageCacheHelper.buildCachedImageRequest(
-                                        context = context,
-                                        url = logoUrl,
-                                        itemId = logoItemId,
-                                        imageType = "logo",
-                                        imageTag = logoTag,
-                                        sizeTier = "w720"
-                                    )
-                                } else logoUrl
+                                val logoModel = remember(context, logoUrl, logoItemId, logoTag) {
+                                    if (!logoItemId.isNullOrBlank()) {
+                                        ImageCacheHelper.buildCachedImageRequest(
+                                            context = context,
+                                            url = logoUrl,
+                                            itemId = logoItemId,
+                                            imageType = "logo",
+                                            imageTag = logoTag,
+                                            sizeTier = "w720"
+                                        )
+                                    } else logoUrl
+                                }
+                                var logoBitmap by remember(logoUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
                                 var invertLogoToWhite by remember(logoUrl) { mutableStateOf(false) }
+                                LaunchedEffect(logoBitmap) {
+                                    val rawBmp = logoBitmap ?: return@LaunchedEffect
+                                    val dark = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        val bmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                            rawBmp.config == android.graphics.Bitmap.Config.HARDWARE
+                                        ) {
+                                            runCatching { rawBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                                        } else rawBmp
+                                        if (bmp == null || bmp.width <= 0 || bmp.height <= 0) return@withContext false
+                                        val sx = (bmp.width / 24).coerceAtLeast(1)
+                                        val sy = (bmp.height / 12).coerceAtLeast(1)
+                                        var sumLum = 0.0
+                                        var count = 0
+                                        var y = 0
+                                        while (y < bmp.height) {
+                                            var x = 0
+                                            while (x < bmp.width) {
+                                                val c = bmp.getPixel(x, y)
+                                                val a = (c ushr 24) and 0xFF
+                                                if (a > 120) {
+                                                    val r = (c ushr 16) and 0xFF
+                                                    val g = (c ushr 8) and 0xFF
+                                                    val b = c and 0xFF
+                                                    sumLum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                                                    count++
+                                                }
+                                                x += sx
+                                            }
+                                            y += sy
+                                        }
+                                        if (bmp !== rawBmp) bmp.recycle()
+                                        count > 8 && (sumLum / count) < 0.24
+                                    }
+                                    invertLogoToWhite = dark
+                                }
                                 val whiteInvertFilter = remember {
                                     androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                                         androidx.compose.ui.graphics.ColorMatrix(
@@ -2292,37 +2346,7 @@ fun PlayerScreen(
                                     alignment = Alignment.CenterStart,
                                     colorFilter = if (invertLogoToWhite) whiteInvertFilter else null,
                                     onSuccess = { state ->
-                                        val dr = state.result.drawable
-                                        val rawBmp = (dr as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                                        val bmp = if (rawBmp != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && rawBmp.config == android.graphics.Bitmap.Config.HARDWARE) {
-                                            runCatching { rawBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                                        } else rawBmp
-                                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                                            val sx = (bmp.width / 24).coerceAtLeast(1)
-                                            val sy = (bmp.height / 12).coerceAtLeast(1)
-                                            var sumLum = 0.0
-                                            var count = 0
-                                            var y = 0
-                                            while (y < bmp.height) {
-                                                var x = 0
-                                                while (x < bmp.width) {
-                                                    val c = bmp.getPixel(x, y)
-                                                    val a = (c ushr 24) and 0xFF
-                                                    if (a > 120) {
-                                                        val r = (c ushr 16) and 0xFF
-                                                        val g = (c ushr 8) and 0xFF
-                                                        val b = c and 0xFF
-                                                        sumLum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-                                                        count++
-                                                    }
-                                                    x += sx
-                                                }
-                                                y += sy
-                                            }
-                                            if (count > 8 && (sumLum / count) < 0.24) {
-                                                invertLogoToWhite = true
-                                            }
-                                        }
+                                        logoBitmap = (state.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                                     },
                                     onError = { logoLoadFailed = true },
                                     modifier = Modifier
@@ -3809,7 +3833,97 @@ fun PlayerScreen(
                         Icon(Icons.Rounded.Close, "关闭选集", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
-                LazyRow(
+                val isTabletEpGrid = settings.tabletMode && LocalConfiguration.current.screenWidthDp >= 600
+                if (isTabletEpGrid) {
+                    val epGridCols = if (LocalConfiguration.current.screenWidthDp >= 840) 4 else 3
+                    val epGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(
+                        initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)
+                    )
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(epGridCols),
+                        state = epGridState,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp)
+                    ) {
+                        items(playlist.size, key = { playlist[it].id }) { idx ->
+                            val ep = playlist[idx]
+                            val isCur = ep.id == state.currentSource?.mediaItemId
+                            val covers = remember(ep) {
+                                listOf(ep.primaryUrl, ep.episodeBackdrop, ep.seasonPoster, ep.seriesPoster, ep.backdropUrl)
+                                    .filter { it.isNotBlank() }.distinct()
+                            }
+                            var coverIndex by remember(covers) { mutableIntStateOf(0) }
+                            val thumbUrl = covers.getOrNull(coverIndex)
+                            val epNum = ep.episodeNumber ?: (idx + 1)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        playEpFn?.invoke(ep)
+                                        menuPage = null
+                                    },
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF1A1F2B))
+                                        .border(
+                                            width = if (isCur) 1.8.dp else 0.7.dp,
+                                            color = if (isCur) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                ) {
+                                    if (!thumbUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = thumbUrl,
+                                            contentDescription = ep.name,
+                                            contentScale = ContentScale.Crop,
+                                            onError = { if (coverIndex < covers.lastIndex) coverIndex++ },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isCur) Color(0xFF2563EB) else Color.Black.copy(alpha = 0.62f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCur) "正在播放 · 第${epNum}集" else "第${epNum}集",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (ep.progress > 0f && !ep.isPlayed) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth(ep.progress.coerceIn(0f, 1f))
+                                                .height(2.5.dp)
+                                                .background(Color(0xFF60A5FA))
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = ep.name.ifBlank { "第 $epNum 集" },
+                                    color = if (isCur) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.90f),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else LazyRow(
                     state = epRowState,
                     contentPadding = PaddingValues(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)

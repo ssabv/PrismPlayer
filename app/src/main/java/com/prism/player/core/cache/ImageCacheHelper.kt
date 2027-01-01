@@ -5,6 +5,7 @@ import coil.Coil
 import coil.annotation.ExperimentalCoilApi
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Scale
 import java.io.File
 import java.util.Locale
 
@@ -73,6 +74,13 @@ object ImageCacheHelper {
                     placeholderMemoryCacheKey(prefix + placeholderKey)
                 }
             }
+            .apply {
+                when {
+                    sizeTier == "w1600" -> size(1600, 1200).scale(Scale.FIT)
+                    sizeTier == "w1200" -> size(1200, 1800).scale(Scale.FIT)
+                    sizeTier == "w720" && imageType == "logo" -> size(720, 480).scale(Scale.FIT)
+                }
+            }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .crossfade(false)
@@ -81,8 +89,14 @@ object ImageCacheHelper {
 
     /** 后台预取：请求键与界面里 AsyncImage 完全一致时，Coil 会共用同一在途请求 / 内存缓存，不会重复下载。 */
     @OptIn(ExperimentalCoilApi::class)
-    fun prefetch(context: Context, request: ImageRequest) {
-        runCatching { Coil.imageLoader(context).enqueue(request) }
+    suspend fun prefetch(context: Context, request: ImageRequest) {
+        try {
+            Coil.imageLoader(context).execute(request)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            // Best-effort prefetch
+        }
     }
 
     private fun folderSize(file: File): Long {

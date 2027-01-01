@@ -671,6 +671,9 @@ private fun SettingsSubPage(
                             SettingSwitchRow("平板模式", "开启横竖屏自由切换与宽屏排版（双栏设置、多列媒体库、追剧日历与详情页收窄优化）", settings.tabletMode) { v ->
                                 onUpdateSettings { it.copy(tabletMode = v) }
                             }
+                            SettingSwitchRow("列表边缘回弹", "开启后，列表滑到顶部或底部边缘时会产生拉伸与回弹效果", settings.enableListOverscroll) { v ->
+                                onUpdateSettings { it.copy(enableListOverscroll = v) }
+                            }
                             SettingSwitchRow("动态取色背景", "根据当前海报主色调渲染柔和的动态背景氛围", settings.enablePosterDiffusion) { v ->
                                 onUpdateSettings { it.copy(enablePosterDiffusion = v) }
                             }
