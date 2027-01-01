@@ -1,5 +1,6 @@
 package com.prism.player.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -14,12 +15,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +40,9 @@ import kotlinx.coroutines.launch
 
 private val PushEmphasizedEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
+// Count overlapping slides so the whole tablet window resumes glass only after the last one.
+internal val LocalTabletSlides = compositionLocalOf<MutableIntState?> { null }
+
 /** Foreground and parent share one progress value including predictive back. */
 @Composable
 fun HorizontalPushHost(
@@ -43,10 +52,12 @@ fun HorizontalPushHost(
     backEnabled: Boolean = true,
     durationMs: Int = 320,
     parent: PushParent? = null,
+    onEntered: () -> Unit = {},
     content: @Composable (requestClose: () -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val bgColor = MaterialTheme.colorScheme.background
+    val latestDismiss by rememberUpdatedState(onDismissFinished)
 
     var isRendered by remember { mutableStateOf(visible) }
     var isClosing by remember { mutableStateOf(false) }
@@ -67,6 +78,7 @@ fun HorizontalPushHost(
                     easing = PushEmphasizedEasing
                 )
             )
+            onEntered()
         } else if (isRendered && !isClosing) {
             isClosing = true
             slideProgress.animateTo(
@@ -98,7 +110,7 @@ fun HorizontalPushHost(
                     backProgress.snapTo(0f)
                     isRendered = false
                     isClosing = false
-                    onDismissFinished()
+                    latestDismiss()
                 }
             }
         }
@@ -106,6 +118,23 @@ fun HorizontalPushHost(
 
     if (!isRendered) return
 
+    val slides = LocalTabletSlides.current
+    if (slides != null) {
+        val moving by remember {
+            derivedStateOf {
+                isClosing || slideProgress.isRunning || slideProgress.value < 1f ||
+                    backProgress.isRunning || backProgress.value > 0f
+            }
+        }
+        if (moving) {
+            DisposableEffect(slides) {
+                slides.intValue++
+                onDispose { slides.intValue-- }
+            }
+        }
+    }
+
+    BackHandler(enabled = backEnabled && isClosing) { /* keep back on the outgoing page */ }
     PredictiveBackHandler(enabled = visible && backEnabled && !isClosing) { progressFlow ->
         try {
             progressFlow.collect { ev ->
@@ -120,7 +149,7 @@ fun HorizontalPushHost(
         }
     }
 
-    androidx.compose.runtime.DisposableEffect(parent) {
+    DisposableEffect(parent) {
         val offset = { slideProgress.value.coerceIn(0f, 1f) * (1f - backProgress.value.coerceIn(0f, 1f)) }
         parent?.fraction = offset
         onDispose { if (parent != null && parent.fraction === offset) parent.fraction = null }
@@ -135,6 +164,7 @@ fun HorizontalPushHost(
 
 class PushParent {
     internal var fraction by mutableStateOf<(() -> Float)?>(null)
+    internal val covered by derivedStateOf { fraction?.invoke() == 1f }
     val modifier: Modifier get() = Modifier.graphicsLayer {
         translationX = -size.width * (fraction?.invoke() ?: 0f)
     }

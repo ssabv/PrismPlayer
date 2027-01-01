@@ -170,7 +170,7 @@ enum class SettingsCategory(
     val color: Color,
     val keywords: String
 ) {
-    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回"),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸"),
     MEDIA_BADGES("媒体徽章", Icons.Rounded.Style, Color(0xFFA855F7), "徽章 杜比视界 HDR 4K Atmos 远程 JSON GitHub 预览"),
     HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 域名 豆瓣 TMDB"),
     PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 方向"),
@@ -779,6 +779,9 @@ private fun SettingsSubPage(
                                 SettingSliderRow("底栏与按钮模糊", "${settings.controlBlur} dp", settings.controlBlur.toFloat(), 0f..40f) { v -> onUpdateSettings { it.copy(controlBlur = v.toInt()) } }
                                 SettingSliderRow("菜单模糊", "${settings.glassBlur} dp", settings.glassBlur.toFloat(), 0f..40f) { v -> onUpdateSettings { it.copy(glassBlur = v.toInt()) } }
                                 SettingSliderRow("折射强度", "${settings.glassLens}%", settings.glassLens.toFloat(), 0f..150f) { v -> onUpdateSettings { it.copy(glassLens = v.toInt()) } }
+                            }
+                            SettingSwitchRow("列表边缘回弹", "开启后，列表滑到边缘时会拉伸并回弹", settings.enableListOverscroll) { v ->
+                                onUpdateSettings { it.copy(enableListOverscroll = v) }
                             }
                             SettingSwitchRow("滚动时自动收起底栏", "下滑页面将底栏蜷缩为左下角液态玻璃圆球，点击或上滑展开", settings.autoCollapseDockOnScroll) { v ->
                                 onUpdateSettings { it.copy(autoCollapseDockOnScroll = v) }

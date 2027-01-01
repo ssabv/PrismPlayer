@@ -96,6 +96,7 @@ data class PrismSettings(
     val controlBlur: Int = 0,
     val glassLens: Int = 100,
     val enableLiquidGlass: Boolean = true,
+    val enableListOverscroll: Boolean = false,
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
     val tabletMode: TabletMode = TabletMode.AUTO,
@@ -266,6 +267,7 @@ class PrismPreferences(context: Context) {
             put("controlBlur", s.controlBlur)
             put("glassLens", s.glassLens)
             put("enableLiquidGlass", s.enableLiquidGlass)
+            put("enableListOverscroll", s.enableListOverscroll)
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
             put("tabletMode", s.tabletMode.name)
@@ -406,6 +408,7 @@ class PrismPreferences(context: Context) {
             controlBlur = obj.optInt("controlBlur", cur.controlBlur).coerceIn(0, 40),
             glassLens = obj.optInt("glassLens", cur.glassLens).coerceIn(0, 150),
             enableLiquidGlass = obj.optBoolean("enableLiquidGlass", cur.enableLiquidGlass),
+            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
             tabletMode = when (val mode = obj.optString("tabletMode")) {
@@ -584,6 +587,7 @@ class PrismPreferences(context: Context) {
             controlBlur = prefs.getInt("controlBlur", 0).coerceIn(0, 40),
             glassLens = prefs.getInt("glassLens", 100).coerceIn(0, 150),
             enableLiquidGlass = prefs.getBoolean("enable_liquid_glass", true),
+            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
             // The old false default was also saved on every unrelated settings edit.
@@ -761,6 +765,7 @@ class PrismPreferences(context: Context) {
             .putInt("controlBlur", s.controlBlur)
             .putInt("glassLens", s.glassLens)
             .putBoolean("enable_liquid_glass", s.enableLiquidGlass)
+            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
             .putString("tablet_layout", s.tabletMode.name)

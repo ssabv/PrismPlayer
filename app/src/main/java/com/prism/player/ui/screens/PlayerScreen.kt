@@ -1273,15 +1273,16 @@ fun PlayerScreen(
         onDispose {}
     }
 
-    BackHandler(enabled = !isInPipMode) {
+    fun navigateBack() {
         when {
             showDiagDialog -> {
                 dismissedErrorForUri = state.currentSource?.uri
                 showDiagDialog = false
             }
             menuPage == PlayerMenuPage.DANMAKU && dmSubPage != DanmakuPanelPage.ROOT -> dmSubPage = DanmakuPanelPage.ROOT
+            menuPage == PlayerMenuPage.SUBTITLE && subSubPage != SubtitlePanelPage.ROOT -> subSubPage = SubtitlePanelPage.ROOT
             menuPage == PlayerMenuPage.TIMER || menuPage == PlayerMenuPage.DIAGNOSTICS ||
-                menuPage == PlayerMenuPage.RESOURCES -> menuPage = null
+                menuPage == PlayerMenuPage.IMAGE_ENHANCE -> menuPage = PlayerMenuPage.MORE
             menuPage != null -> menuPage = null
             else -> {
                 controller.pause()
@@ -1290,6 +1291,7 @@ fun PlayerScreen(
             }
         }
     }
+    BackHandler(enabled = !isInPipMode) { navigateBack() }
 
     val externalSubPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -2261,11 +2263,7 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        PlayerGlassBackButton(backdrop = videoBackdrop) {
-                            controller.pause()
-                            restoreSystemBrightness()
-                            onBack()
-                        }
+                        PlayerGlassBackButton(backdrop = videoBackdrop) { navigateBack() }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {

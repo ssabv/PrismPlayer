@@ -164,10 +164,17 @@ fun LibraryBrowseScreen(
     val shown = if (tab == 0) items else sectionItems
     val group = path.lastOrNull()
     fun leave() {
-        if (path.isNotEmpty()) path = path.dropLast(1)
-        else if (tab != 0) tab = 0 else onBack()
+        when {
+            showSearch -> {
+                showSearch = false
+                if (searchQuery.isNotEmpty()) onChangeQuery("")
+            }
+            path.isNotEmpty() -> path = path.dropLast(1)
+            tab != 0 -> tab = 0
+            else -> onBack()
+        }
     }
-    androidx.activity.compose.BackHandler(tab != 0) { leave() }
+    androidx.activity.compose.BackHandler(showSearch || path.isNotEmpty() || tab != 0) { leave() }
     LaunchedEffect(tab, path, request, server?.id) {
         if (tab == 0 || server == null) return@LaunchedEffect
         fetching = true
@@ -495,13 +502,14 @@ fun LibraryBrowseScreen(
                     Text(if (failed) "读取失败，点此重试" else "没有找到匹配的作品", Modifier.clickable(enabled = failed) { request++ }, color = textSecondary, fontSize = 14.sp)
                 }
             } else {
+                val bounceEnabled = LocalPosterSettings.current.enableListOverscroll
                 val bounceScope = rememberCoroutineScope()
-                var overscrollY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                var waveTilt by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                var overscrollY by remember(bounceEnabled) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                var waveTilt by remember(bounceEnabled) { androidx.compose.runtime.mutableFloatStateOf(0f) }
                 val maxOverscrollPx = with(LocalDensity.current) { 58.dp.toPx() }
                 val maxWavePx = with(LocalDensity.current) { 18.dp.toPx() }
                 val seenItemIds = remember(view.id, tab, group?.id) { mutableSetOf<String>() }
-                val qBounceConnection = remember(maxOverscrollPx, maxWavePx) {
+                val qBounceConnection = if (!bounceEnabled) null else remember(maxOverscrollPx, maxWavePx) {
                     object : NestedScrollConnection {
                         // Write drag deltas synchronously. Only the spring back needs a coroutine.
                         private var bounce: kotlinx.coroutines.Job? = null
@@ -567,20 +575,20 @@ fun LibraryBrowseScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding()
-                        .nestedScroll(qBounceConnection)
-                        .graphicsLayer {
-                            val dy = overscrollY
-                            if (abs(dy) > 0.2f) {
-                                val frac = (abs(dy) / maxOverscrollPx).coerceIn(0f, 1f)
-                                translationY = dy
-                                scaleY = 1f + frac * 0.016f
-                                scaleX = 1f - frac * 0.008f
-                                transformOrigin = TransformOrigin(0.5f, if (dy > 0f) 0f else 1f)
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding().then(
+                        if (qBounceConnection == null) Modifier else Modifier
+                            .nestedScroll(qBounceConnection)
+                            .graphicsLayer {
+                                val dy = overscrollY
+                                if (abs(dy) > 0.2f) {
+                                    val frac = (abs(dy) / maxOverscrollPx).coerceIn(0f, 1f)
+                                    translationY = dy
+                                    scaleY = 1f + frac * 0.016f
+                                    scaleX = 1f - frac * 0.008f
+                                    transformOrigin = TransformOrigin(0.5f, if (dy > 0f) 0f else 1f)
+                                }
                             }
-                        }
+                    )
                 ) {
                     itemsIndexed(shown, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { index, item ->
                         val cardPlacement = remember { CardPlacement() }

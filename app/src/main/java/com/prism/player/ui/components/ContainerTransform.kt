@@ -298,6 +298,7 @@ private fun HeroFlightPoster(
  */
 /** Shared 0..1 recession driver so the underlying page shrinks & dims smoothly as a Detail page opens. */
 class DetailRecessionState {
+    internal val slide = PushParent()
     internal var progressProvider by mutableStateOf<(() -> Float)?>(null)
     fun currentProgress(): Float = progressProvider?.invoke()?.coerceIn(0f, 1f) ?: 0f
 }
@@ -314,6 +315,20 @@ fun ContainerTransformStackItem(
     onHeroFallbackExit: (Boolean) -> Unit = {},
     content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean, onHeroTargetBounds: (Rect?) -> Unit) -> Unit
 ) {
+    if (com.prism.player.ui.theme.LocalTabletModeEnabled.current) {
+        var settled by remember(entryKey) { mutableStateOf(false) }
+        HorizontalPushHost(
+            visible = true,
+            modifier = modifier,
+            parent = recessionState?.slide,
+            backEnabled = backEnabled,
+            durationMs = enterDurationMs,
+            onEntered = { settled = true },
+            onDismissFinished = onDismissFinished
+        ) { close -> content(close, settled, {}) }
+        return
+    }
+
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val bgColor = MaterialTheme.colorScheme.background
@@ -423,6 +438,7 @@ fun ContainerTransformStackItem(
 
     if (!isRendered) return
 
+    BackHandler(enabled = backEnabled && isClosing) { /* consume repeated back during exit */ }
     PredictiveBackHandler(enabled = backEnabled && !isClosing) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
