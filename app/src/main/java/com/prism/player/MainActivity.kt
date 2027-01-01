@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,6 +137,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+// Only transitions, PiP and the queue need playback changes at the app level.
+private data class PlaybackShellState(
+    val currentSource: MediaSource?,
+    val isPlaying: Boolean,
+    val firstFrameRendered: Boolean,
+    val videoWidth: Int,
+    val videoHeight: Int
+)
 
 private fun resolvePlayerOrientation(pref: PlayerOrientation): Int = when (pref) {
     PlayerOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -449,12 +459,17 @@ private fun PrismApp(
     }
 
     val pendingRequest by launchRequestFlow.collectAsStateWithLifecycle()
-    val state by controller.state.collectAsStateWithLifecycle()
-    val diagnostics by controller.diagnostics.collectAsStateWithLifecycle()
+    val playback = controller.state.collectAsStateWithLifecycle()
+    val state by remember(playback) {
+        derivedStateOf {
+            with(playback.value) {
+                PlaybackShellState(currentSource, isPlaying, firstFrameRendered, videoWidth, videoHeight)
+            }
+        }
+    }
     val renderConfig by controller.renderConfig.collectAsStateWithLifecycle()
     val activeEngineType by controller.activeEngineType.collectAsStateWithLifecycle()
     val capabilities by controller.mpvCapabilities.collectAsStateWithLifecycle()
-    val logs by controller.logs.collectAsStateWithLifecycle()
     val recentItems by controller.recentItems.collectAsStateWithLifecycle()
 
     val servers by serverStore.servers.collectAsStateWithLifecycle()
@@ -594,8 +609,8 @@ private fun PrismApp(
         if (stopReportedForCurrentSession) return
         val src = controller.currentOriginalSource() ?: return
         stopReportedForCurrentSession = true
-        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
-        val durMs = state.durationMs
+        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
+        val durMs = controller.state.value.durationMs
         serverStore.reportPlaybackStoppedAndRefresh(
             source = src,
             itemHint = activePlayingItem,
@@ -711,7 +726,7 @@ private fun PrismApp(
             progressTick++
             if (progressTick >= 3) {
                 progressTick = 0
-                val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
+                val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
                 serverStore.reportPlaybackProgress(
                     controller.currentOriginalSource(),
                     posMs,
@@ -726,7 +741,7 @@ private fun PrismApp(
         val src = state.currentSource ?: return@LaunchedEffect
         if (!inPlayerScreen || src.serverId.isNullOrBlank() || src.mediaItemId.isNullOrBlank()) return@LaunchedEffect
         stopReportedForCurrentSession = false
-        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: state.positionMs
+        val posMs = controller.currentExactPositionMs().takeIf { it > 0L } ?: controller.state.value.positionMs
         serverStore.reportPlaybackStart(src, activePlayingItem, posMs)
     }
 
@@ -1005,7 +1020,7 @@ private fun PrismApp(
     }
 
     val switchPlayerVersion: (MediaVersionOption) -> Unit = { ver ->
-        val currentPosMs = state.positionMs
+        val currentPosMs = controller.state.value.positionMs
         activePlayerVersionId = ver.id
         activePlayingItem = ver.item
         stopReportedForCurrentSession = false
@@ -1139,6 +1154,9 @@ private fun PrismApp(
                         serverResumeItems = serverResumeItems,
                         isHomePullRefreshing = serverStore.homePullRefreshing.collectAsStateWithLifecycle().value,
                         heroPosterVisible = heroPosterVisible,
+                        homeActive = selectedTab == PrismTab.LIBRARY && !isPlayerOrTransitionActive &&
+                            detailEntries.isEmpty() && browseView == null && !continueWatchingOpen &&
+                            !showDownloadsScreen && !showSearchDialog,
                         onSelectServer = { serverStore.selectServer(it) },
                         onRefreshServer = { serverStore.refreshActiveServer(forceRefreshHero = true) },
                         onUpdateServerHomeLayout = { serverId, layoutPrefs ->
@@ -1241,7 +1259,7 @@ private fun PrismApp(
                         activeEngineType = activeEngineType,
                         renderConfig = renderConfig,
                         capabilities = capabilities,
-                        logs = logs,
+                        logs = controller.logs.collectAsStateWithLifecycle().value,
                         initialCategory = pendingSettingsCategory,
                         onConsumeInitialCategory = { pendingSettingsCategory = null },
                         onSubPageChanged = { settingsSubPageOpen = it },
@@ -1634,12 +1652,12 @@ private fun PrismApp(
         if (inPlayerScreen) {
             PlayerScreen(
                 controller = controller,
-                state = state,
-                diagnostics = diagnostics,
+                state = playback.value,
+                diagnostics = controller.diagnostics.collectAsStateWithLifecycle().value,
+                logs = controller.logs.collectAsStateWithLifecycle().value,
                 renderConfig = renderConfig,
                 activeEngineType = activeEngineType,
                 capabilities = capabilities,
-                logs = logs,
                 initialShowHud = settings.defaultShowHud,
                 settings = settings,
                 onUpdateSettings = { transform -> prefs.update(transform) },
@@ -1663,7 +1681,7 @@ private fun PrismApp(
                             .any { failure.contains(it, true) }) return@retry false
                     val srv = servers.firstOrNull { it.id == original.serverId } ?: return@retry false
                     if (srv.backupUrls.isEmpty() || srv.publicServerId.isBlank()) return@retry false
-                    val resumeAt = maxOf(state.positionMs, controller.currentExactPositionMs(), 0L)
+                    val resumeAt = maxOf(controller.state.value.positionMs, controller.currentExactPositionMs(), 0L)
                     val engine = activeEngineType
                     val replacement = serverStore.recoverLine(srv, item, original) ?: return@retry false
                     if (controller.currentOriginalSource()?.uri != original.uri || controller.state.value.errorMessage != failure ||
@@ -1718,6 +1736,7 @@ private fun PrismApp(
                     controller.pause()
                 },
                 onCaptureLastFrame = {
+                    val diagnostics = controller.diagnostics.value
                     val canCapture = com.prism.player.core.player.ExitFrameCapturePolicy.shouldCaptureLastFrame(
                         firstFrameRendered = state.firstFrameRendered,
                         hdrHint = activePlayingItem?.techSpecs?.hdrLabel ?: state.currentSource?.hdrTag,

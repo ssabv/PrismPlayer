@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,11 +98,18 @@ fun DownloadsScreen(
     val runningCount = remember(activeTasks) {
         activeTasks.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
     }
-    val totalBytes = remember(tasks) {
-        PrismDownloadManager.totalStorageBytes()
-            .takeIf { it > 0L }
-            ?: tasks.sumOf { maxOf(it.downloadedBytes, 0L) }
+    // Byte counters change several times a second. Walk the directory on IO
+    // only on task/status changes and at a low rate during active transfers.
+    val storageKeys = remember(tasks) { tasks.map { it.id to it.status } }
+    val scannedBytes by produceState(0L, storageKeys) {
+        do {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PrismDownloadManager.totalStorageBytes()
+            }
+            if (runningCount > 0) kotlinx.coroutines.delay(5_000L)
+        } while (runningCount > 0)
     }
+    val totalBytes = scannedBytes.takeIf { it > 0L } ?: tasks.sumOf { maxOf(it.downloadedBytes, 0L) }
 
     var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
     var confirmClearCompleted by remember { mutableStateOf(false) }
