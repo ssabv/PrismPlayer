@@ -5,6 +5,7 @@ import com.prism.player.core.player.MediaSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -2192,7 +2193,8 @@ class MediaServerClient {
                         aspectRatio = s.optString("AspectRatio").takeIf { it.isNotBlank() },
                         channelCount = s.optInt("Channels", 0).takeIf { it > 0 },
                         isForced = s.optBoolean("IsForced", false),
-                        displayLanguage = s.optString("DisplayLanguage").takeIf { it.isNotBlank() }
+                        displayLanguage = s.optString("DisplayLanguage").takeIf { it.isNotBlank() },
+                        serverIndex = s.optInt("Index", -1).takeIf { it >= 0 }
                     )
                 )
             }
@@ -2478,6 +2480,39 @@ class MediaServerClient {
             if (list.isNotEmpty()) return@withContext list
         }
         emptyList()
+    }
+
+    /** Fetch the specific sidecar from the chosen file using the normal server session. */
+    suspend fun fetchSidecar(
+        server: MediaServerConfig,
+        itemId: String,
+        sourceId: String,
+        index: Int,
+        output: java.io.File
+    ) = withContext(Dispatchers.IO) {
+        val url = server.effectiveBaseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("Videos").addPathSegment(itemId).addPathSegment(sourceId)
+            .addPathSegment("Subtitles").addPathSegment(index.toString())
+            .addPathSegment("Stream.${output.extension}").build()
+        val request = Request.Builder().url(url).apply { applyAuth(this, server) }.build()
+        client.newCall(request).execute().use { response ->
+            check(response.isSuccessful)
+            val body = checkNotNull(response.body)
+            body.byteStream().use { input ->
+                output.outputStream().use { out ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        check(total <= 16 * 1024 * 1024)
+                        out.write(buffer, 0, n)
+                    }
+                    check(total > 0)
+                }
+            }
+        }
     }
 
     /**

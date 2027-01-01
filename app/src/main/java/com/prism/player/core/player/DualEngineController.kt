@@ -52,6 +52,9 @@ class DualEngineController {
     @Volatile
     private var autoFallbackAttemptedForUri: String? = null
 
+    var initialTracks: InitialTracks? = null
+        private set
+
     data class TrackTransfer(val uri: String, val target: EngineType, val audio: TrackInfo?, val subtitle: TrackInfo?)
     var trackTransfer: TrackTransfer? = null
         private set
@@ -328,9 +331,11 @@ class DualEngineController {
         engineType: EngineType = _activeEngineType.value,
         startPositionMs: Long = 0L,
         autoFallbackToMpv: Boolean = false,
-        startPaused: Boolean = false
+        startPaused: Boolean = false,
+        initialTracks: InitialTracks? = null
     ) {
         val ctx = appContext ?: return
+        this.initialTracks = initialTracks
         setSelection(if (autoFallbackToMpv) EnginePreference.AUTO
             else if (engineType == EngineType.MPV) EnginePreference.MPV else EnginePreference.MEDIA3)
         trackTransfer = null
@@ -734,6 +739,7 @@ class DualEngineController {
             }
         }
         activeOriginalSource = null
+        initialTracks = null
         trackTransfer = null
         activeEffectiveSource = null
         stopIsoProxy()

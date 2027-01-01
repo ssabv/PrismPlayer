@@ -91,6 +91,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.prism.player.core.player.DualEngineController
 import com.prism.player.core.player.EngineType
 import com.prism.player.core.player.HwdecMode
+import com.prism.player.core.player.InitialTracks
 import com.prism.player.core.player.MediaSource
 import com.prism.player.core.player.PlaybackRenderConfig
 import com.prism.player.core.player.RecentPlaybackItem
@@ -845,7 +846,12 @@ private fun PrismApp(
         )
     }
 
-    val playServerItem: (MediaItem, MediaServerConfig?, String?) -> Unit = { item, explicitServer, preferredMsId ->
+    fun playServerItem(
+        item: MediaItem,
+        explicitServer: MediaServerConfig?,
+        preferredMsId: String?,
+        initialTracks: InitialTracks? = null
+    ) {
         val resumeOverrideMs = item.resumeMs
         val detailFallbackItem = detailEntries.lastOrNull()?.item
         val resolvedLogoUrl = item.logoUrl?.takeIf { it.isNotBlank() }
@@ -876,6 +882,7 @@ private fun PrismApp(
                 isResolvingPlaySource = false
                 controller.open(
                     source = resolved,
+                    initialTracks = initialTracks,
                     engineType = targetEngine,
                     startPositionMs = resumeOverrideMs,
                     autoFallbackToMpv = settings.enginePreference == com.prism.player.core.settings.EnginePreference.AUTO

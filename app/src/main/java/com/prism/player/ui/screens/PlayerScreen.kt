@@ -1094,14 +1094,51 @@ fun PlayerScreen(
     // Track IDs are engine-local. Match metadata, and wait independently for audio and subtitles.
     var audioRestored by remember(activeEngineType, state.currentSource?.uri) { mutableStateOf(false) }
     var subRestored by remember(activeEngineType, state.currentSource?.uri, settings.preferredSubLang, settings.enableEmbeddedSubtitles) { mutableStateOf(false) }
+    val sidecar = controller.initialTracks?.subtitle?.takeIf { it.externalIndex != null }
+    val sidecarFile = remember(state.currentSource?.uri, sidecar) {
+        sidecar?.let {
+            val extension = when (it.codec.lowercase()) {
+                "ass", "ssa" -> "ass"
+                "webvtt", "vtt" -> "vtt"
+                else -> "srt"
+            }
+            java.io.File(context.cacheDir, "prism-${java.util.UUID.randomUUID()}.$extension")
+        }
+    }
+    if (sidecarFile != null && sidecar != null) {
+        DisposableEffect(sidecarFile) { onDispose { sidecarFile.delete() } }
+        var attached by remember(sidecarFile, activeEngineType) { mutableStateOf(false) }
+        LaunchedEffect(sidecarFile, activeEngineType, activeServer?.id, state.firstFrameRendered) {
+            val source = state.currentSource ?: return@LaunchedEffect
+            val id = source.mediaItemId ?: return@LaunchedEffect
+            val server = activeServer?.takeIf { it.id == source.serverId } ?: return@LaunchedEffect
+            if (!state.firstFrameRendered || attached || subRestored) return@LaunchedEffect
+            try {
+                com.prism.player.core.server.MediaServerClient().fetchSidecar(
+                    server, id, source.mediaSourceId ?: id, sidecar.externalIndex ?: return@LaunchedEffect, sidecarFile
+                )
+                if (!subRestored && controller.state.value.currentSource?.uri == source.uri) {
+                    attached = true
+                    controller.addExternalSubtitle(context, sidecarFile.absolutePath)
+                    if (activeEngineType == EngineType.MPV) subRestored = true
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                Toast.makeText(context, "所选外挂字幕加载失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     LaunchedEffect(activeEngineType, state.currentSource?.uri, state.audioTracks, state.subtitleTracks, settings.rememberSeriesTracks, settings.preferredSubLang, settings.enableEmbeddedSubtitles) {
         val uri = state.currentSource?.uri ?: return@LaunchedEffect
         if (controller.activeEngine().state.value.currentSource?.uri != uri) return@LaunchedEffect
         val saved = if (settings.rememberSeriesTracks && trackKey != null) trackPrefs?.get(trackKey) else null
+        val initial = controller.initialTracks
         val carry = controller.trackTransfer?.takeIf { it.uri == uri && it.target == activeEngineType }
         if (!audioRestored && state.audioTracks.isNotEmpty()) {
             val track = carry?.audio
-            val match = matchTrack(
+            val choice = initial?.audio?.takeIf { track == null }
+            val match = if (choice != null) choice.resolve(state.audioTracks) else matchTrack(
                 state.audioTracks,
                 track?.language ?: saved?.audioLang.orEmpty(),
                 track?.rawTitle?.ifBlank { track.title } ?: saved?.audioTitle.orEmpty(),
@@ -1115,12 +1152,20 @@ fun PlayerScreen(
         }
         if (!subRestored && state.subtitleTracks.isNotEmpty()) {
             val track = carry?.subtitle
-            if (settings.preferredSubLang == "off" || (track?.isOff ?: (saved?.subOff == true))) {
+            val choice = initial?.subtitle?.takeIf { track == null }
+            val turnOff = when {
+                choice != null -> false
+                track == null && initial?.subtitlesOff == true -> true
+                else -> settings.preferredSubLang == "off" || (track?.isOff ?: (saved?.subOff == true))
+            }
+            if (turnOff) {
                 subRestored = true
                 controller.consumeTrackTransfer(uri, activeEngineType, isAudio = false)
                 controller.selectSubtitleTrack("no")
             } else {
-                val match = matchTrack(
+                val match = if (choice?.externalIndex != null) {
+                    state.subtitleTracks.firstOrNull { it.rawTitle == sidecarFile?.name }
+                } else if (choice != null) choice.resolve(state.subtitleTracks) else matchTrack(
                     state.subtitleTracks,
                     track?.language ?: saved?.subLang.orEmpty(),
                     track?.rawTitle?.ifBlank { track.title } ?: saved?.subTitle.orEmpty(),
@@ -1136,7 +1181,7 @@ fun PlayerScreen(
                     subRestored = true
                     controller.consumeTrackTransfer(uri, activeEngineType, isAudio = false)
                     if (!match.isSelected) controller.selectSubtitleTrack(match.id)
-                } else if (settings.preferredSubLang != "auto" && settings.enableEmbeddedSubtitles &&
+                } else if (choice == null && settings.preferredSubLang != "auto" && settings.enableEmbeddedSubtitles &&
                     state.subtitleTracks.any { !it.isOff } &&
                     state.subtitleTracks.filterNot { it.isOff }.all { it.codec.contains("pgs", true) } &&
                     state.subtitleTracks.any { !it.isOff && it.isSelected }
