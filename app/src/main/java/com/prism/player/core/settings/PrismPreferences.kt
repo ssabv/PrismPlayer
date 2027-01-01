@@ -108,6 +108,7 @@ data class PrismSettings(
     val showRatingBadge: Boolean = true,
     val showHomeHero: Boolean = true,
     val showHomeContinueWatching: Boolean = true,
+    val playHomeContinueOnTap: Boolean = true,
     val showHomeCategoryShelves: Boolean = true,
     val showHomeCapabilities: Boolean = false,
     val hideFullServerDomain: Boolean = true,
@@ -279,6 +280,7 @@ class PrismPreferences(context: Context) {
             put("showRatingBadge", s.showRatingBadge)
             put("showHomeHero", s.showHomeHero)
             put("showHomeContinueWatching", s.showHomeContinueWatching)
+            put("playHomeContinueOnTap", s.playHomeContinueOnTap)
             put("showHomeCategoryShelves", s.showHomeCategoryShelves)
             put("showHomeCapabilities", s.showHomeCapabilities)
             put("hideFullServerDomain", s.hideFullServerDomain)
@@ -425,6 +427,7 @@ class PrismPreferences(context: Context) {
             showRatingBadge = obj.optBoolean("showRatingBadge", cur.showRatingBadge),
             showHomeHero = obj.optBoolean("showHomeHero", cur.showHomeHero),
             showHomeContinueWatching = obj.optBoolean("showHomeContinueWatching", cur.showHomeContinueWatching),
+            playHomeContinueOnTap = obj.optBoolean("playHomeContinueOnTap", cur.playHomeContinueOnTap),
             showHomeCategoryShelves = obj.optBoolean("showHomeCategoryShelves", cur.showHomeCategoryShelves),
             showHomeCapabilities = obj.optBoolean("showHomeCapabilities", cur.showHomeCapabilities),
             hideFullServerDomain = obj.optBoolean("hideFullServerDomain", cur.hideFullServerDomain),
@@ -605,6 +608,7 @@ class PrismPreferences(context: Context) {
             showRatingBadge = prefs.getBoolean("show_rating_badge", true),
             showHomeHero = prefs.getBoolean("show_home_hero", true),
             showHomeContinueWatching = prefs.getBoolean("home_continue", true),
+            playHomeContinueOnTap = prefs.getBoolean("play_home_continue_on_tap", true),
             showHomeCategoryShelves = prefs.getBoolean("home_shelves", true),
             showHomeCapabilities = prefs.getBoolean("home_capabilities", false),
             hideFullServerDomain = prefs.getBoolean("hide_full_domain", true),
@@ -780,6 +784,7 @@ class PrismPreferences(context: Context) {
             .putBoolean("show_rating_badge", s.showRatingBadge)
             .putBoolean("show_home_hero", s.showHomeHero)
             .putBoolean("home_continue", s.showHomeContinueWatching)
+            .putBoolean("play_home_continue_on_tap", s.playHomeContinueOnTap)
             .putBoolean("home_shelves", s.showHomeCategoryShelves)
             .putBoolean("home_capabilities", s.showHomeCapabilities)
             .putBoolean("hide_full_domain", s.hideFullServerDomain)

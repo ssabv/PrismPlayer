@@ -7,7 +7,7 @@ internal object PortableSettings {
         "ambientMode", "glassBlur", "controlBlur", "glassLens", "enableLiquidGlass", "showSearchOrb",
         "tabletMode", "enablePredictiveBack",
         "enableListOverscroll", "autoCollapseDockOnScroll", "transitionDurationMs", "heroStyle", "posterColumns", "showRatingBadge",
-        "showHomeHero", "showHomeContinueWatching", "showHomeCategoryShelves", "showHomeCapabilities",
+        "showHomeHero", "showHomeContinueWatching", "playHomeContinueOnTap", "showHomeCategoryShelves", "showHomeCapabilities",
         "enableMediaBadges", "showBadgesInPlayer", "showBadgesInResourceCards", "showRatingsBar",
         "enginePreference", "mpvHwdecMode", "dolbyOutputPolicy", "exoDvToneMapMode", "mpvPreferHdrBase",
         "toneMappingAlgorithm", "p5Fast", "mpvSuperResMode", "mpvInterpolationMode", "audioDownmixStereo",

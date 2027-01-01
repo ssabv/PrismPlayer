@@ -1018,12 +1018,25 @@ fun MediaLibraryScreen(
                                     isPureGlass = LocalVisualStyle.current == VisualStyle.PURE_GLASS,
                                     topLeftAlpha = 0.20f
                                 )
+                                fun resumeOrigin() = resumePlacement.bounds()?.let {
+                                    PosterOriginBounds.fromRect(
+                                        rect = it,
+                                        cornerRadiusDp = 14f,
+                                        imageUrl = coverUrl,
+                                        scopeKey = "resume_${item.id}",
+                                        transitionStyle = com.prism.player.ui.components.DetailTransitionStyle.IN_PLACE_EXPAND
+                                    )
+                                }
                                 Column(
                                     Modifier.animateItem().width(resumeWidth)
                                         .combinedClickable(
                                             interactionSource = interactionSource,
                                             indication = null,
-                                            onClick = {
+                                            onClick = tap@{
+                                                if (!settings.playHomeContinueOnTap) {
+                                                    onOpenDetail(item, resumeOrigin())
+                                                    return@tap
+                                                }
                                                 val anchor = resumePlacement.bounds()?.let {
                                                     PlaybackSourceAnchor(
                                                         bounds = it,
@@ -1043,17 +1056,8 @@ fun MediaLibraryScreen(
                                             },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val origin = resumePlacement.bounds()?.let {
-                                                    PosterOriginBounds.fromRect(
-                                                        rect = it,
-                                                        cornerRadiusDp = 14f,
-                                                        imageUrl = coverUrl,
-                                                        scopeKey = "resume_${item.id}",
-                                                        transitionStyle = com.prism.player.ui.components.DetailTransitionStyle.IN_PLACE_EXPAND
-                                                    )
-                                                }
                                                 quickMenuItem = item
-                                                quickMenuOrigin = origin
+                                                quickMenuOrigin = resumeOrigin()
                                                 quickMenuAnchorRect = resumePlacement.bounds()
                                                 showPosterQuickMenu = true
                                             }
