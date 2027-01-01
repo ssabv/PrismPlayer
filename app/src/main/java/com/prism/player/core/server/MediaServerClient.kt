@@ -2097,7 +2097,8 @@ class MediaServerClient {
                 val msName = ms.optString("Name").ifBlank { itemBase.name }
                 val sizeBytes = ms.optLong("Size", 0L).coerceAtLeast(0L)
                 val bitrateMbps = ms.optLong("Bitrate", 0L).takeIf { it > 0L }?.let { it / 1_000_000.0 }
-                val path = ms.optString("Path").takeIf { it.isNotBlank() } ?: itemBase.filePath
+                val path = ms.optString("Path").takeIf { it.isNotBlank() }
+                    ?: itemBase.filePath?.takeIf { sources.length() == 1 || msId == itemBase.techSpecs?.mediaSourceId }
                 val specs = parseTechSpecsForMediaSource(ms)
                 val details = parseStreamDetailsArray(ms.optJSONArray("MediaStreams"))
                 add(
@@ -2114,6 +2115,35 @@ class MediaServerClient {
                         streamDetails = details
                     )
                 )
+            }
+        }
+    }
+
+    /** Fetch the chosen sidecar using the server session. Only a local file reaches the engine. */
+    suspend fun fetchDetailSubtitle(
+        server: MediaServerConfig, itemId: String, sourceId: String, stream: MediaStreamDetail,
+        cacheDir: java.io.File
+    ): java.io.File? = withContext(Dispatchers.IO) {
+        val index = stream.streamIndex ?: return@withContext null
+        val format = when (stream.codec?.lowercase(Locale.US)) {
+            "ass", "ssa" -> "ass"
+            "vtt", "webvtt" -> "vtt"
+            else -> "srt"
+        }
+        val path = "/Videos/${android.net.Uri.encode(itemId)}/${android.net.Uri.encode(sourceId)}/Subtitles/$index/Stream.$format"
+        val request = Request.Builder().url(server.effectiveBaseUrl().trimEnd('/') + path)
+            .apply { applyAuth(this, server) }.build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body ?: return@use null
+            val dir = java.io.File(cacheDir, "subs").apply { mkdirs() }
+            val file = java.io.File.createTempFile("detail-", ".$format", dir)
+            try {
+                body.byteStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                file.takeIf { it.length() > 0L } ?: run { file.delete(); null }
+            } catch (error: Exception) {
+                file.delete()
+                throw error
             }
         }
     }
@@ -2192,7 +2222,8 @@ class MediaServerClient {
                         aspectRatio = s.optString("AspectRatio").takeIf { it.isNotBlank() },
                         channelCount = s.optInt("Channels", 0).takeIf { it > 0 },
                         isForced = s.optBoolean("IsForced", false),
-                        displayLanguage = s.optString("DisplayLanguage").takeIf { it.isNotBlank() }
+                        displayLanguage = s.optString("DisplayLanguage").takeIf { it.isNotBlank() },
+                        streamIndex = s.optInt("Index", -1).takeIf { it >= 0 }
                     )
                 )
             }

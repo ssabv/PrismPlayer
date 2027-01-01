@@ -96,10 +96,15 @@ data class PrismSettings(
     val controlBlur: Int = 0,
     val glassLens: Int = 100,
     val enableLiquidGlass: Boolean = true,
-    val enableListOverscroll: Boolean = false,
     val autoCollapseDockOnScroll: Boolean = true,
     val showSearchOrb: Boolean = true,
     val tabletMode: TabletMode = TabletMode.AUTO,
+    val enableListOverscroll: Boolean = false,
+    val tabletSlideTransitions: Boolean = false,
+    val tabletWideDetails: Boolean = true,
+    val tabletEpisodeGrid: Boolean = true,
+    val detailVersionDropdowns: Boolean = false,
+    val squareCastAvatars: Boolean = false,
     val transitionDurationMs: Int = 380,
     // Home & Library
     val heroStyle: HeroStyle = HeroStyle.POSTER_PORTRAIT,
@@ -267,10 +272,15 @@ class PrismPreferences(context: Context) {
             put("controlBlur", s.controlBlur)
             put("glassLens", s.glassLens)
             put("enableLiquidGlass", s.enableLiquidGlass)
-            put("enableListOverscroll", s.enableListOverscroll)
             put("autoCollapseDockOnScroll", s.autoCollapseDockOnScroll)
             put("showSearchOrb", s.showSearchOrb)
             put("tabletMode", s.tabletMode.name)
+            put("enableListOverscroll", s.enableListOverscroll)
+            put("tabletSlideTransitions", s.tabletSlideTransitions)
+            put("tabletWideDetails", s.tabletWideDetails)
+            put("tabletEpisodeGrid", s.tabletEpisodeGrid)
+            put("detailVersionDropdowns", s.detailVersionDropdowns)
+            put("squareCastAvatars", s.squareCastAvatars)
             put("transitionDurationMs", s.transitionDurationMs)
             put("heroStyle", s.heroStyle.name)
             put("posterColumns", s.posterColumns)
@@ -408,7 +418,6 @@ class PrismPreferences(context: Context) {
             controlBlur = obj.optInt("controlBlur", cur.controlBlur).coerceIn(0, 40),
             glassLens = obj.optInt("glassLens", cur.glassLens).coerceIn(0, 150),
             enableLiquidGlass = obj.optBoolean("enableLiquidGlass", cur.enableLiquidGlass),
-            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
             autoCollapseDockOnScroll = obj.optBoolean("autoCollapseDockOnScroll", cur.autoCollapseDockOnScroll),
             showSearchOrb = obj.optBoolean("showSearchOrb", cur.showSearchOrb),
             tabletMode = when (val mode = obj.optString("tabletMode")) {
@@ -416,6 +425,12 @@ class PrismPreferences(context: Context) {
                 "false" -> TabletMode.OFF
                 else -> enumOrDefault(mode, cur.tabletMode)
             },
+            enableListOverscroll = obj.optBoolean("enableListOverscroll", cur.enableListOverscroll),
+            tabletSlideTransitions = obj.optBoolean("tabletSlideTransitions", cur.tabletSlideTransitions),
+            tabletWideDetails = obj.optBoolean("tabletWideDetails", cur.tabletWideDetails),
+            tabletEpisodeGrid = obj.optBoolean("tabletEpisodeGrid", cur.tabletEpisodeGrid),
+            detailVersionDropdowns = obj.optBoolean("detailVersionDropdowns", cur.detailVersionDropdowns),
+            squareCastAvatars = obj.optBoolean("squareCastAvatars", cur.squareCastAvatars),
             transitionDurationMs = obj.optInt("transitionDurationMs", cur.transitionDurationMs).coerceIn(240, 650),
             heroStyle = enumOrDefault(obj.optString("heroStyle", cur.heroStyle.name), cur.heroStyle),
             posterColumns = obj.optInt("posterColumns", cur.posterColumns).coerceIn(2, 4),
@@ -587,7 +602,6 @@ class PrismPreferences(context: Context) {
             controlBlur = prefs.getInt("controlBlur", 0).coerceIn(0, 40),
             glassLens = prefs.getInt("glassLens", 100).coerceIn(0, 150),
             enableLiquidGlass = prefs.getBoolean("enable_liquid_glass", true),
-            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
             autoCollapseDockOnScroll = prefs.getBoolean("auto_collapse_dock", true),
             showSearchOrb = prefs.getBoolean("show_search_orb", true),
             // The old false default was also saved on every unrelated settings edit.
@@ -595,6 +609,12 @@ class PrismPreferences(context: Context) {
                 prefs.getString("tablet_layout", null),
                 if (prefs.getBoolean("tablet_mode", false)) TabletMode.ON else TabletMode.AUTO
             ),
+            enableListOverscroll = prefs.getBoolean("enable_list_overscroll", false),
+            tabletSlideTransitions = prefs.getBoolean("tablet_slide_transitions", false),
+            tabletWideDetails = prefs.getBoolean("tablet_wide_details", true),
+            tabletEpisodeGrid = prefs.getBoolean("tablet_episode_grid", true),
+            detailVersionDropdowns = prefs.getBoolean("detail_version_dropdowns", false),
+            squareCastAvatars = prefs.getBoolean("square_cast_avatars", false),
             transitionDurationMs = prefs.getInt("transition_duration_ms", 380).coerceIn(240, 650),
             heroStyle = enumOrDefault(prefs.getString("hero_style", null), HeroStyle.POSTER_PORTRAIT),
             posterColumns = prefs.getInt("poster_columns", 3).coerceIn(2, 4),
@@ -765,10 +785,15 @@ class PrismPreferences(context: Context) {
             .putInt("controlBlur", s.controlBlur)
             .putInt("glassLens", s.glassLens)
             .putBoolean("enable_liquid_glass", s.enableLiquidGlass)
-            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
             .putBoolean("auto_collapse_dock", s.autoCollapseDockOnScroll)
             .putBoolean("show_search_orb", s.showSearchOrb)
             .putString("tablet_layout", s.tabletMode.name)
+            .putBoolean("enable_list_overscroll", s.enableListOverscroll)
+            .putBoolean("tablet_slide_transitions", s.tabletSlideTransitions)
+            .putBoolean("tablet_wide_details", s.tabletWideDetails)
+            .putBoolean("tablet_episode_grid", s.tabletEpisodeGrid)
+            .putBoolean("detail_version_dropdowns", s.detailVersionDropdowns)
+            .putBoolean("square_cast_avatars", s.squareCastAvatars)
             .putInt("transition_duration_ms", s.transitionDurationMs.coerceIn(240, 650))
             .putString("hero_style", s.heroStyle.name)
             .putInt("poster_columns", s.posterColumns.coerceIn(2, 4))

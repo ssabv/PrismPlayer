@@ -31,11 +31,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -66,12 +64,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import com.prism.player.ui.components.diffusionLayer
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -89,9 +88,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
-import com.prism.player.ui.components.glassSource
-import com.prism.player.ui.components.rememberCardImageRequest
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.prism.player.core.cache.ImageCacheHelper
 import com.prism.player.core.server.MediaItem
 import com.prism.player.core.server.MediaSeason
 import com.prism.player.core.settings.PrismSettings
@@ -100,6 +99,9 @@ import com.prism.player.ui.components.LiquidGlassCircleButton
 import com.prism.player.ui.components.LiquidGlassSurface
 import com.prism.player.ui.components.liquidSwellPress
 import com.prism.player.ui.components.prismGlassRimBrush
+import com.prism.player.ui.components.diffusionLayer
+import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
 import com.prism.player.ui.theme.LocalIsDarkTheme
@@ -107,8 +109,8 @@ import com.prism.player.ui.theme.LocalVisualStyle
 import com.prism.player.ui.theme.PrismColors
 import com.prism.player.ui.theme.VisualStyle
 import com.prism.player.ui.theme.rememberPosterAmbient
-import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 详情页与选集页共用的 16:9 单集缩略图组件。
@@ -269,7 +271,6 @@ internal fun EpisodeThumbnailBox(
  * - 顶部两侧通透液态玻璃返回/更多圆球（支持搜索、仅看未播、倒序）；
  * - 紧凑头部概览 + 纵向 18dp 圆角清透玻璃剧集横卡列表。
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeListScreen(
     seriesItem: MediaItem,
@@ -283,6 +284,7 @@ fun EpisodeListScreen(
     onPlayEpisode: (MediaItem) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isDark = LocalIsDarkTheme.current
     val isPureGlass = LocalVisualStyle.current == VisualStyle.PURE_GLASS
@@ -324,15 +326,17 @@ fun EpisodeListScreen(
         if (reverseOrder) list.reversed() else list
     }
 
-    val adaptive = rememberPrismAdaptiveInfo()
-    // Keep one stable grid item per episode across rotations and split-screen resizes.
-    val episodeColumns = adaptive.episodeColumns(density.fontScale)
-    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
     val groupRowState = rememberLazyListState()
     var stickyHeaderHeightPx by remember { mutableIntStateOf(with(density) { 48.dp.roundToPx() }) }
+    var activeGroupIndex by remember { mutableIntStateOf(0) }
+    var programmaticTargetGroup by remember { mutableStateOf<Int?>(null) }
+    var isProgrammaticScrolling by remember { mutableStateOf(false) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
+    var scrollRequestId by remember { mutableIntStateOf(0) }
 
     val episodeGroups = remember(filteredEpisodes) {
-        buildEpisodeRangeGroups(filteredEpisodes)
+        buildEpisodeRangeGroups(filteredEpisodes, groupSize = 10)
     }
     val showGroupBar = episodeGroups.isNotEmpty()
     val hasFiltersItem = showSearchBar || unwatchedOnly || reverseOrder || searchQuery.isNotBlank()
@@ -340,44 +344,74 @@ fun EpisodeListScreen(
     val firstEpisodeLazyIndex = groupHeaderLazyIndex + if (showGroupBar) 1 else 0
 
     LaunchedEffect(seriesItem.id, selectedSeasonIdx, showSearchBar, searchQuery, unwatchedOnly, reverseOrder) {
-        gridState.requestScrollToItem(0)
-        groupRowState.requestScrollToItem(0)
+        scrollRequestId++
+        scrollJob?.cancel()
+        scrollJob = null
+        programmaticTargetGroup = null
+        isProgrammaticScrolling = false
+        activeGroupIndex = 0
+        listState.scrollToItem(0)
+        groupRowState.scrollToItem(0)
     }
 
-    var requestedGroup by remember(filteredEpisodes, firstEpisodeLazyIndex, selectedSeasonIdx, episodeColumns) {
-        mutableStateOf<EpisodeRangeGroup?>(null)
-    }
-    LaunchedEffect(requestedGroup) {
-        val group = requestedGroup ?: return@LaunchedEffect
-        try {
-            gridState.animateScrollToItem(
-                index = firstEpisodeLazyIndex + group.startListIndex,
-                scrollOffset = -stickyHeaderHeightPx
-            )
-            // Several groups can share the last viewport. Keep the tapped one selected
-            // until the next scroll, even if its first card cannot reach the header.
-            snapshotFlow { gridState.isScrollInProgress }.first { it }
-        } finally {
-            if (requestedGroup == group) requestedGroup = null
+    LaunchedEffect(episodeGroups) {
+        if (episodeGroups.isEmpty()) {
+            activeGroupIndex = 0
+            programmaticTargetGroup = null
+        } else {
+            activeGroupIndex = activeGroupIndex.coerceIn(0, episodeGroups.lastIndex)
+            if (programmaticTargetGroup != null && programmaticTargetGroup!! >= episodeGroups.size) {
+                programmaticTargetGroup = null
+            }
         }
     }
 
-    val visibleGroupIndex by remember(episodeGroups, firstEpisodeLazyIndex, filteredEpisodes.size) {
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
+            if (inProgress && !isProgrammaticScrolling) {
+                programmaticTargetGroup = null
+            }
+        }
+    }
+
+    val epColumns = if (settings.tabletEpisodeGrid && com.prism.player.ui.theme.rememberPrismAdaptiveInfo().isTabletActive) 2 else 1
+    val visibleGroupIndex by remember(
+        epColumns,
+        episodeGroups,
+        firstEpisodeLazyIndex,
+        stickyHeaderHeightPx,
+        filteredEpisodes.size
+    ) {
         derivedStateOf {
-            if (episodeGroups.isEmpty()) return@derivedStateOf 0
-            val visibleItems = gridState.layoutInfo.visibleItemsInfo
-            if (!gridState.canScrollForward && gridState.canScrollBackward &&
-                visibleItems.any { it.index == firstEpisodeLazyIndex + filteredEpisodes.lastIndex }
+            if (episodeGroups.isEmpty() || filteredEpisodes.isEmpty()) return@derivedStateOf 0
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) return@derivedStateOf 0
+            val epRowCount = if (filteredEpisodes.isEmpty()) 0 else (filteredEpisodes.size + epColumns - 1) / epColumns
+            val lastEpisodeLazyIndex = firstEpisodeLazyIndex + (epRowCount - 1).coerceAtLeast(0)
+            if (!listState.canScrollForward &&
+                listState.canScrollBackward &&
+                visibleItems.lastOrNull()?.index == lastEpisodeLazyIndex
             ) {
                 return@derivedStateOf episodeGroups.lastIndex
             }
             val anchor = visibleItems.firstOrNull { info ->
-                info.index >= firstEpisodeLazyIndex && info.offset.y + info.size.height > stickyHeaderHeightPx
+                info.index >= firstEpisodeLazyIndex && (info.offset + info.size) > (stickyHeaderHeightPx + 4)
+            } ?: visibleItems.firstOrNull { info ->
+                info.index >= firstEpisodeLazyIndex
             } ?: return@derivedStateOf 0
-            ((anchor.index - firstEpisodeLazyIndex) / EPISODE_GROUP_SIZE).coerceIn(0, episodeGroups.lastIndex)
+            val rowIdx = (anchor.index - firstEpisodeLazyIndex).coerceAtLeast(0)
+            val epListIdx = (rowIdx * epColumns).coerceIn(0, filteredEpisodes.lastIndex)
+            (epListIdx / 10).coerceIn(0, episodeGroups.lastIndex)
         }
     }
-    val activeGroupIndex = requestedGroup?.groupIndex ?: visibleGroupIndex
+
+    LaunchedEffect(visibleGroupIndex, programmaticTargetGroup, isProgrammaticScrolling, episodeGroups.size) {
+        if (episodeGroups.isEmpty()) {
+            activeGroupIndex = 0
+        } else if (programmaticTargetGroup == null && !isProgrammaticScrolling) {
+            activeGroupIndex = visibleGroupIndex.coerceIn(0, episodeGroups.lastIndex)
+        }
+    }
 
     LaunchedEffect(activeGroupIndex, episodeGroups.size) {
         if (episodeGroups.isEmpty()) return@LaunchedEffect
@@ -394,9 +428,9 @@ fun EpisodeListScreen(
 
     val isGroupBarPinned by remember(groupHeaderLazyIndex) {
         derivedStateOf {
-            gridState.firstVisibleItemIndex > groupHeaderLazyIndex ||
-                (gridState.firstVisibleItemIndex == groupHeaderLazyIndex &&
-                    gridState.firstVisibleItemScrollOffset > 0)
+            listState.firstVisibleItemIndex > groupHeaderLazyIndex ||
+                (listState.firstVisibleItemIndex == groupHeaderLazyIndex &&
+                    listState.firstVisibleItemScrollOffset > 0)
         }
     }
     val pinnedBgAlpha by animateFloatAsState(
@@ -448,14 +482,14 @@ fun EpisodeListScreen(
                 // 底层：海报柔光模糊图 + 连续同色系冰雾弥散层
                 if (fallbackBackdrop.isNotBlank()) {
                     AsyncImage(
-                        model = rememberCardImageRequest(
+                        model = ImageCacheHelper.buildCachedImageRequest(
                             context, fallbackBackdrop, seriesItem.id, "backdrop", seriesItem.backdropTag, "w640"
                         ),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.diffusionLayer(28.dp) else Modifier)
+                            .diffusionLayer(28.dp)
                     )
                     Box(
                         modifier = Modifier
@@ -472,16 +506,12 @@ fun EpisodeListScreen(
                     modifier = Modifier.fillMaxSize().background(Color.Transparent)
                 )
                 if (fallbackBackdrop.isNotBlank()) {
-                    val fadeHeight = with(density) { 160.dp.toPx() }
-                    val showArtwork by remember(gridState, fadeHeight) {
-                        derivedStateOf {
-                            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < fadeHeight
-                        }
-                    }
-                    if (showArtwork) Box(Modifier.fillMaxWidth().height(330.dp)
-                        .graphicsLayer {
-                            alpha = (1f - gridState.firstVisibleItemScrollOffset / fadeHeight).coerceIn(0f, 1f)
-                        }) {
+                    val fade by remember { androidx.compose.runtime.derivedStateOf {
+                        if (listState.firstVisibleItemIndex > 0) 0f else
+                            (1f - listState.firstVisibleItemScrollOffset / with(density) { 160.dp.toPx() }).coerceIn(0f, 1f)
+                    } }
+                    if (fade > 0f) Box(Modifier.fillMaxWidth().height(330.dp)
+                        .then(Modifier.graphicsLayer { alpha = fade })) {
                         AsyncImage(model = fallbackBackdrop, contentDescription = null, contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize())
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
@@ -504,10 +534,8 @@ fun EpisodeListScreen(
                 )
             }
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(episodeColumns),
-                state = gridState,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
@@ -517,10 +545,10 @@ fun EpisodeListScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // 紧凑头部概览
-                item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "header") {
                     val artwork = seriesItem.logoUrl
                     if (!artwork.isNullOrBlank()) {
-                        AsyncImage(model = rememberCardImageRequest(
+                        AsyncImage(model = ImageCacheHelper.buildCachedImageRequest(
                             context, artwork, seriesItem.id, "logo", seriesItem.logoTag, "w720"
                         ), contentDescription = null, contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth().height(116.dp).padding(horizontal = 52.dp, vertical = 10.dp))
@@ -549,7 +577,7 @@ fun EpisodeListScreen(
                         ) {
                             if (posterUrl.isNotBlank()) {
                                 AsyncImage(
-                                    model = rememberCardImageRequest(
+                                    model = ImageCacheHelper.buildCachedImageRequest(
                                         context, posterUrl, seriesItem.id, "primary", seriesItem.primaryTag, "w360"
                                     ),
                                     contentDescription = seriesItem.name,
@@ -647,7 +675,7 @@ fun EpisodeListScreen(
 
                 // 可选搜索框与筛选状态条
                 if (hasFiltersItem) {
-                    item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "filters") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -711,9 +739,9 @@ fun EpisodeListScreen(
                                 .onSizeChanged { if (it.height > 0) stickyHeaderHeightPx = it.height }
                                 .background(
                                     Brush.verticalGradient(
-                                        0.00f to ambientPalette.ambientCanvas.copy(alpha = 0.96f * pinnedBgAlpha),
-                                        0.82f to ambientPalette.ambientCanvas.copy(alpha = 0.90f * pinnedBgAlpha),
-                                        1.00f to ambientPalette.ambientCanvas.copy(alpha = 0.74f * pinnedBgAlpha)
+                                        0.00f to ambientPalette.ambientCanvas.copy(alpha = (if (isDark) 0.96f else 0.96f) * pinnedBgAlpha),
+                                        0.82f to ambientPalette.ambientCanvas.copy(alpha = (if (isDark) 0.90f else 0.90f) * pinnedBgAlpha),
+                                        1.00f to ambientPalette.ambientCanvas.copy(alpha = (if (isDark) 0.74f else 0.74f) * pinnedBgAlpha)
                                     )
                                 )
                         ) {
@@ -772,7 +800,26 @@ fun EpisodeListScreen(
                                                 interactionSource = groupPillInteraction,
                                                 indication = null
                                             ) {
-                                                requestedGroup = group
+                                                if (filteredEpisodes.isEmpty()) return@clickable
+                                                val targetLazyIndex = firstEpisodeLazyIndex + group.startRow(epColumns)
+                                                val reqId = ++scrollRequestId
+                                                scrollJob?.cancel()
+                                                programmaticTargetGroup = group.groupIndex
+                                                activeGroupIndex = group.groupIndex
+                                                isProgrammaticScrolling = true
+                                                scrollJob = scope.launch {
+                                                    try {
+                                                        listState.animateScrollToItem(
+                                                            index = targetLazyIndex,
+                                                            scrollOffset = -stickyHeaderHeightPx
+                                                        )
+                                                    } finally {
+                                                        if (scrollRequestId == reqId) {
+                                                            isProgrammaticScrolling = false
+                                                            scrollJob = null
+                                                        }
+                                                    }
+                                                }
                                             }
                                             .padding(horizontal = 13.dp),
                                         contentAlignment = Alignment.Center
@@ -799,7 +846,7 @@ fun EpisodeListScreen(
 
                 // 加载态 / 空态 / 纵向通透玻璃剧集横卡
                 if (isLoading && episodes.isEmpty()) {
-                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "loading") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -810,7 +857,7 @@ fun EpisodeListScreen(
                         }
                     }
                 } else if (filteredEpisodes.isEmpty()) {
-                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "empty") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -832,21 +879,92 @@ fun EpisodeListScreen(
                             }
                         }
                     }
-                } else {
-                    items(
-                        count = filteredEpisodes.size,
-                        key = { "episode_${filteredEpisodes[it].id}" },
-                        contentType = { "episode" }
-                    ) { index ->
-                        val ep = filteredEpisodes[index]
-                        val column = index % episodeColumns
+                } else if (epColumns > 1) {
+                    val epRows = filteredEpisodes.chunked(epColumns)
+                    items(epRows, key = { row -> row.joinToString("_") { it.id } }, contentType = { "episode_row" }) { rowEps ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = if (column == 0) 18.dp else 0.dp,
-                                    end = if (column == episodeColumns - 1) 18.dp else 0.dp
-                                )
+                                .padding(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            rowEps.forEach { ep ->
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(epCardBg)
+                                        .border(0.6.dp, cardRimBrush, RoundedCornerShape(18.dp))
+                                        .clickable(enabled = !isLoading) { onPlayEpisode(ep) }
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    EpisodeThumbnailBox(
+                                        episode = ep,
+                                        fallbackUrl = fallbackBackdrop,
+                                        showDuration = false,
+                                        cornerRadiusDp = 12,
+                                        modifier = Modifier.fillMaxWidth(.40f)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.name.ifBlank { "第 ${ep.episodeNumber ?: "-"} 集" },
+                                            color = textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val subMeta = remember(ep.runtimeMinutes, ep.premiereDate) {
+                                            buildList {
+                                                if (ep.runtimeMinutes > 0) add("${ep.runtimeMinutes}分钟")
+                                                ep.premiereDate?.take(10)?.let { raw ->
+                                                    runCatching { java.time.LocalDate.parse(raw) }.getOrNull()?.let {
+                                                        add("${it.monthValue}月${it.dayOfMonth}日")
+                                                    }
+                                                }
+                                            }.joinToString(" · ")
+                                        }
+                                        if (subMeta.isNotBlank()) {
+                                            Text(
+                                                text = subMeta,
+                                                color = textSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (ep.overview.isNotBlank()) {
+                                            Text(
+                                                text = ep.overview,
+                                                color = textSecondary.copy(alpha = 0.84f),
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 15.5.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (rowEps.size < epColumns) {
+                                repeat(epColumns - rowEps.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredEpisodes, key = { it.id }, contentType = { "episode" }) { ep ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(epCardBg)
                                 .border(0.6.dp, cardRimBrush, RoundedCornerShape(18.dp))
@@ -1133,16 +1251,19 @@ private fun EpisodeMenuOption(
     }
 }
 
-private const val EPISODE_GROUP_SIZE = 10
-
 internal data class EpisodeRangeGroup(
     val groupIndex: Int,
     val startListIndex: Int,
+    val endListIndex: Int,
     val label: String
-)
+) {
+    fun startRow(columns: Int): Int = startListIndex / columns
+}
 
-internal fun buildEpisodeRangeGroups(episodes: List<MediaItem>): List<EpisodeRangeGroup> {
-    val groupSize = EPISODE_GROUP_SIZE
+internal fun buildEpisodeRangeGroups(
+    episodes: List<MediaItem>,
+    groupSize: Int = 10
+): List<EpisodeRangeGroup> {
     if (episodes.size <= groupSize) return emptyList()
     val result = ArrayList<EpisodeRangeGroup>((episodes.size + groupSize - 1) / groupSize)
     var start = 0
@@ -1160,6 +1281,7 @@ internal fun buildEpisodeRangeGroups(episodes: List<MediaItem>): List<EpisodeRan
             EpisodeRangeGroup(
                 groupIndex = groupIdx,
                 startListIndex = start,
+                endListIndex = end,
                 label = label
             )
         )

@@ -131,7 +131,8 @@ data class MediaStreamDetail(
     val aspectRatio: String? = null,
     val channelCount: Int? = null,
     val isForced: Boolean = false,
-    val displayLanguage: String? = null
+    val displayLanguage: String? = null,
+    val streamIndex: Int? = null
 )
 
 data class MediaTechSpecs(

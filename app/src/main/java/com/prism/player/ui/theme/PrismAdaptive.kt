@@ -44,8 +44,12 @@ data class PrismAdaptiveInfo(
     private val fitsTwoColumns: Boolean get() = isTabletActive && screenWidthDp >= 760 && screenHeightDp >= 480
     val useSplitPane: Boolean get() = fitsTwoColumns && (isExpanded || isLandscape)
 
-    // Two equal episode cards also fit on a portrait tablet with a medium-width window.
-    fun episodeColumns(fontScale: Float): Int = if (fitsTwoColumns && fontScale <= 1.4f) 2 else 1
+    // Detail cards use the full row with 22dp margins and 12dp gutters.
+    fun detailEpisodeColumns(fontScale: Float): Int {
+        if (!isTabletActive) return 1
+        val cardWidth = 168f * fontScale.coerceIn(1f, 1.5f)
+        return ((screenWidthDp - 32) / (cardWidth + 12f)).toInt().coerceAtLeast(2)
+    }
 
     /** Both poster grids have 16dp outer margins and 10dp gutters. */
     fun posterColumns(preferred: Int = 3): Int {

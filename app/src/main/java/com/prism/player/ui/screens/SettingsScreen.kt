@@ -170,9 +170,9 @@ enum class SettingsCategory(
     val color: Color,
     val keywords: String
 ) {
-    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸"),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 平板 右滑 宽屏 选集 多列 网格 列表 滚动 回弹 拉伸"),
     MEDIA_BADGES("媒体徽章", Icons.Rounded.Style, Color(0xFFA855F7), "徽章 杜比视界 HDR 4K Atmos 远程 JSON GitHub 预览"),
-    HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 域名 豆瓣 TMDB"),
+    HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 域名 豆瓣 TMDB 详情 版本 来源 下拉 资源 音轨 字幕 演员 头像 圆角 方形"),
     PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 方向"),
     PLAYBACK_KERNEL("内核与解码", Icons.Rounded.Settings, Color(0xFF526581), "内核 libmpv ExoPlayer 解码 hwdec DV HDR HDR10 基础层 回退 P7 P8 杜比映射 色调映射 超分 Anime4K 补帧 插帧 降混 立体声 缓冲 定位 跳转 精确 续播 ISO HUD"),
     SUBTITLE_AUDIO("字幕与音轨", Icons.Rounded.Subtitles, Color(0xFF06B6D4), "字幕 音轨 语言 记忆 字号 ASS"),
@@ -677,6 +677,18 @@ private fun SettingsSubPage(
                             ) { mode ->
                                 onUpdateSettings { it.copy(tabletMode = mode) }
                             }
+                            SettingSwitchRow("平板宽屏详情", "海报与影片信息并排，按可用宽度排列详情内容", settings.tabletWideDetails) { v ->
+                                onUpdateSettings { it.copy(tabletWideDetails = v) }
+                            }
+                            SettingSwitchRow("平板多列选集", "在详情页、全屏选集和播放器内使用多列网格", settings.tabletEpisodeGrid) { v ->
+                                onUpdateSettings { it.copy(tabletEpisodeGrid = v) }
+                            }
+                            SettingSwitchRow("平板右滑转场", "开启后页面从右侧滑入，关闭时使用原有转场动画", settings.tabletSlideTransitions) { v ->
+                                onUpdateSettings { it.copy(tabletSlideTransitions = v) }
+                            }
+                            SettingSwitchRow("列表边缘回弹", "开启后，列表滑到顶部或底部边缘时会产生拉伸与回弹效果", settings.enableListOverscroll) { v ->
+                                onUpdateSettings { it.copy(enableListOverscroll = v) }
+                            }
                             SettingSwitchRow("动态取色背景", "根据当前海报主色调渲染柔和的动态背景氛围", settings.enablePosterDiffusion) { v ->
                                 onUpdateSettings { it.copy(enablePosterDiffusion = v) }
                             }
@@ -779,9 +791,6 @@ private fun SettingsSubPage(
                                 SettingSliderRow("底栏与按钮模糊", "${settings.controlBlur} dp", settings.controlBlur.toFloat(), 0f..40f) { v -> onUpdateSettings { it.copy(controlBlur = v.toInt()) } }
                                 SettingSliderRow("菜单模糊", "${settings.glassBlur} dp", settings.glassBlur.toFloat(), 0f..40f) { v -> onUpdateSettings { it.copy(glassBlur = v.toInt()) } }
                                 SettingSliderRow("折射强度", "${settings.glassLens}%", settings.glassLens.toFloat(), 0f..150f) { v -> onUpdateSettings { it.copy(glassLens = v.toInt()) } }
-                            }
-                            SettingSwitchRow("列表边缘回弹", "开启后，列表滑到边缘时会拉伸并回弹", settings.enableListOverscroll) { v ->
-                                onUpdateSettings { it.copy(enableListOverscroll = v) }
                             }
                             SettingSwitchRow("滚动时自动收起底栏", "下滑页面将底栏蜷缩为左下角液态玻璃圆球，点击或上滑展开", settings.autoCollapseDockOnScroll) { v ->
                                 onUpdateSettings { it.copy(autoCollapseDockOnScroll = v) }
@@ -1065,7 +1074,13 @@ private fun SettingsSubPage(
                             SettingSwitchRow("自动拉取豆瓣评分", "通过豆瓣公开接口查询中文评分", settings.showDoubanRating) { v ->
                                 onUpdateSettings { it.copy(showDoubanRating = v) }
                             }
-                            SettingSwitchRow("演职人员", "演职人员头像横滑行", settings.showDetailCast) { v ->
+                            SettingSwitchRow("下拉选择播放版本", "在详情页选择来源、版本、音轨和字幕，关闭时使用资源卡片", settings.detailVersionDropdowns) { v ->
+                                onUpdateSettings { it.copy(detailVersionDropdowns = v) }
+                            }
+                            SettingSwitchRow("圆角方形头像", "用于演员与主创，关闭时使用圆形头像", settings.squareCastAvatars) { v ->
+                                onUpdateSettings { it.copy(squareCastAvatars = v) }
+                            }
+                            SettingSwitchRow("演职人员", "显示演员与主创", settings.showDetailCast) { v ->
                                 onUpdateSettings { it.copy(showDetailCast = v) }
                             }
                             SettingSwitchRow("类似作品", "推荐相关影片", settings.showDetailSimilar) { v ->
@@ -2180,7 +2195,7 @@ private fun SettingsSubPage(
                 SettingsCategory.AGGREGATION -> {
                     item {
                         SettingsCard("跨服搜索与资源版本聚合") {
-                            SettingSwitchRow("启用跨服聚合与「资源版本」卡片", "自动聚合同服多版本及跨服务器同片源", settings.showServerAggregation) { v ->
+                            SettingSwitchRow("启用跨服聚合与资源卡片", "关闭后，下拉面板仅显示当前服务器的版本", settings.showServerAggregation) { v ->
                                 onUpdateSettings { it.copy(showServerAggregation = v) }
                             }
                             Spacer(Modifier.height(10.dp))

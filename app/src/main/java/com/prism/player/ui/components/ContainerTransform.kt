@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -315,7 +316,7 @@ fun ContainerTransformStackItem(
     onHeroFallbackExit: (Boolean) -> Unit = {},
     content: @Composable (requestClose: () -> Unit, isTransitionSettled: Boolean, onHeroTargetBounds: (Rect?) -> Unit) -> Unit
 ) {
-    if (com.prism.player.ui.theme.LocalTabletModeEnabled.current) {
+    if (LocalTabletSlides.current != null) {
         var settled by remember(entryKey) { mutableStateOf(false) }
         HorizontalPushHost(
             visible = true,
@@ -751,72 +752,43 @@ class PlaybackFrameCapturer {
     @Volatile
     var surfaceView: SurfaceView? = null
 
+    @Volatile
+    var controlsVisible: Boolean = false
+
+    @Volatile
+    var controlsLayer: androidx.compose.ui.graphics.layer.GraphicsLayer? = null
+
     suspend fun captureLastFrame(activity: Activity? = null, maxLongSide: Int = 960): ImageBitmap? {
-        // 1) Prefer full Activity Window PixelCopy so visible player controls/icons are preserved on exit
-        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val win = activity.window
-            val decor = win?.decorView
-            if (win != null && decor != null && decor.isAttachedToWindow && decor.width > 0 && decor.height > 0) {
-                val dw = decor.width.toFloat()
-                val dh = decor.height.toFloat()
-                val scale = (maxLongSide.toFloat() / maxOf(dw, dh)).coerceAtMost(1f)
-                val bw = (dw * scale).roundToInt().coerceAtLeast(16)
-                val bh = (dh * scale).roundToInt().coerceAtLeast(16)
-                val winBmp = try {
-                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-                } catch (_: OutOfMemoryError) {
-                    null
-                }
-                if (winBmp != null) {
-                    val thread = HandlerThread("PrismExitWinCapture").apply { start() }
-                    val handler = Handler(thread.looper)
-                    val ok = try {
-                        val status = withTimeoutOrNull(180L) {
-                            suspendCancellableCoroutine { cont ->
-                                try {
-                                    PixelCopy.request(win, winBmp, { res ->
-                                        if (cont.isActive) cont.resume(res)
-                                    }, handler)
-                                } catch (_: IllegalArgumentException) {
-                                    if (cont.isActive) cont.resume(PixelCopy.ERROR_SOURCE_INVALID)
-                                }
-                            }
-                        }
-                        if (status == PixelCopy.SUCCESS) {
-                            true
-                        } else {
-                            if (status != null) winBmp.recycle()
-                            false
-                        }
-                    } finally {
-                        thread.quitSafely()
-                    }
-                    if (ok) return winBmp.asImageBitmap()
-                }
-            }
-        }
-        // 2) Fallback: SurfaceView-only PixelCopy
+        // 1) 先通过 SurfaceView PixelCopy 截取真实的视频最后一帧（避免 Activity Window PixelCopy 把 SurfaceView 挖成纯黑洞）
         val view = surfaceView ?: return null
         if (!view.isAttachedToWindow || !view.holder.surface.isValid || view.width <= 0 || view.height <= 0) {
             return null
         }
+
+        val decor = activity?.window?.decorView?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }
+        val baseW = (decor?.width ?: view.width).toFloat()
+        val baseH = (decor?.height ?: view.height).toFloat()
+        val scale = (maxLongSide.toFloat() / maxOf(baseW, baseH)).coerceAtMost(1f)
+        val outW = (baseW * scale).roundToInt().coerceAtLeast(16)
+        val outH = (baseH * scale).roundToInt().coerceAtLeast(16)
+
         val vw = view.width.toFloat()
         val vh = view.height.toFloat()
-        val scale = (maxLongSide.toFloat() / maxOf(vw, vh)).coerceAtMost(1f)
-        val bw = (vw * scale).roundToInt().coerceAtLeast(16)
-        val bh = (vh * scale).roundToInt().coerceAtLeast(16)
-        val bitmap = try {
-            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val videoW = (vw * scale).roundToInt().coerceAtLeast(16)
+        val videoH = (vh * scale).roundToInt().coerceAtLeast(16)
+
+        val videoBmp = try {
+            Bitmap.createBitmap(videoW, videoH, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
             return null
         }
         val thread = HandlerThread("PrismExitFrameCapture").apply { start() }
         val handler = Handler(thread.looper)
-        return try {
-            val status = withTimeoutOrNull(140L) {
+        val copyStatus = try {
+            withTimeoutOrNull(180L) {
                 suspendCancellableCoroutine { cont ->
                     try {
-                        PixelCopy.request(view, bitmap, { res ->
+                        PixelCopy.request(view, videoBmp, { res ->
                             if (cont.isActive) cont.resume(res)
                         }, handler)
                     } catch (_: IllegalArgumentException) {
@@ -824,17 +796,58 @@ class PlaybackFrameCapturer {
                     }
                 }
             }
-            if (status == PixelCopy.SUCCESS) {
-                bitmap.asImageBitmap()
-            } else {
-                // Only recycle immediately when PixelCopy finished synchronously/with error;
-                // on timeout let GC reclaim after thread quits to avoid recycling mid-copy.
-                if (status != null) bitmap.recycle()
-                null
-            }
         } finally {
             thread.quitSafely()
         }
+        if (copyStatus != PixelCopy.SUCCESS) {
+            // 仅在同步/出错结束时立刻回收；超时情况下交由 GC 回收避免拷贝中踩内存
+            if (copyStatus != null) videoBmp.recycle()
+            return null
+        }
+
+        val outBmp = try {
+            Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return videoBmp.asImageBitmap()
+        }
+
+        val canvas = android.graphics.Canvas(outBmp)
+        canvas.drawColor(android.graphics.Color.BLACK)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+        val leftPx: Float
+        val topPx: Float
+        if (decor != null) {
+            val viewLoc = IntArray(2)
+            val decorLoc = IntArray(2)
+            view.getLocationInWindow(viewLoc)
+            decor.getLocationInWindow(decorLoc)
+            leftPx = (viewLoc[0] - decorLoc[0]) * scale
+            topPx = (viewLoc[1] - decorLoc[1]) * scale
+        } else {
+            leftPx = 0f
+            topPx = 0f
+        }
+        val dstVideoRect = android.graphics.RectF(leftPx, topPx, leftPx + vw * scale, topPx + vh * scale)
+        canvas.drawBitmap(videoBmp, null, dstVideoRect, paint)
+        videoBmp.recycle()
+
+        // 2) 若当前播放控制界面正处于弹出状态（例如点左上角返回），把透明背景的控制层合成叠画到视频帧上方
+        val layer = controlsLayer
+        if (controlsVisible && layer != null) {
+            val uiImg = runCatching {
+                withTimeoutOrNull(140L) { layer.toImageBitmap() }
+            }.getOrNull()
+            if (uiImg != null) {
+                runCatching {
+                    val uiBmp = uiImg.asAndroidBitmap()
+                    val dstUiRect = android.graphics.RectF(0f, 0f, outW.toFloat(), outH.toFloat())
+                    canvas.drawBitmap(uiBmp, null, dstUiRect, paint)
+                }
+            }
+        }
+
+        return outBmp.asImageBitmap()
     }
 }
 

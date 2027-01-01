@@ -323,17 +323,22 @@ class DualEngineController {
         activeEngine().detachSurface()
     }
 
+    internal var initialTracks: DetailTrackSelection? = null
+        private set
+
     fun open(
         source: MediaSource,
         engineType: EngineType = _activeEngineType.value,
         startPositionMs: Long = 0L,
         autoFallbackToMpv: Boolean = false,
-        startPaused: Boolean = false
+        startPaused: Boolean = false,
+        initialTracks: DetailTrackSelection? = null
     ) {
         val ctx = appContext ?: return
         setSelection(if (autoFallbackToMpv) EnginePreference.AUTO
             else if (engineType == EngineType.MPV) EnginePreference.MPV else EnginePreference.MEDIA3)
         trackTransfer = null
+        this.initialTracks = initialTracks
         activeEffectiveSource = null
         val prevEngine = activeEngine()
         if (engineType != _activeEngineType.value) {
@@ -734,6 +739,7 @@ class DualEngineController {
             }
         }
         activeOriginalSource = null
+        initialTracks = null
         trackTransfer = null
         activeEffectiveSource = null
         stopIsoProxy()

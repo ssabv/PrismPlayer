@@ -65,12 +65,12 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -471,8 +471,6 @@ fun LiquidGlassSurface(
     pressProgress: () -> Float = { 0f },
     touchOffset: () -> Offset = { Offset.Unspecified },
     pressGlowAlpha: Float = -1f,
-    pressLensHeight: Dp = 0.dp,
-    pressLensAmount: Dp = 0.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -559,10 +557,9 @@ fun LiquidGlassSurface(
                     vibrancy()
                     if (effectiveBlur.value > 0) blur(effectiveBlur.toPx())
                     if (enableLens && optics.lens > 0f) {
-                        val swell = pressProgress().coerceAtLeast(0f)
                         lens(
-                            refractionHeight = (refractionHeight + pressLensHeight * swell).toPx(),
-                            refractionAmount = (refractionAmount + pressLensAmount * swell).toPx() * optics.lens,
+                            refractionHeight = refractionHeight.toPx(),
+                            refractionAmount = refractionAmount.toPx() * optics.lens,
                             depthEffect = true,
                             chromaticAberration = chromaticAberration
                         )
@@ -684,7 +681,7 @@ fun LiquidGlassCircleButton(
     var touchPoint by remember { mutableStateOf(Offset.Unspecified) }
     // 无色清透玻璃底（原先是黑色半透明压暗）
     val resolvedTint = tintColor ?: PrismGlassTint.control(isDark, isPureGlass)
-    val highlighted by remember { derivedStateOf { pressAnim.value > 0.12f } }
+    val swell = pressAnim.value.coerceAtLeast(0f)
     // 参考库 nativePressGrowth：按下时最长边固定长 12dp（44dp 圆钮 ≈ 1.27x）
     val growthPx = with(LocalDensity.current) { 12.dp.toPx() }
 
@@ -695,13 +692,11 @@ fun LiquidGlassCircleButton(
         tintColor = resolvedTint,
         blurRadius = blurRadius,
         // 胀开时折射更强：像一枚玻璃被按鼓起来、边缘弯得更明显
-        refractionHeight = refractionHeight,
-        refractionAmount = refractionAmount,
-        pressLensHeight = 3.dp,
-        pressLensAmount = 7.dp,
+        refractionHeight = refractionHeight + 3.dp * swell,
+        refractionAmount = refractionAmount + 7.dp * swell,
         borderWidth = borderWidth,
         borderAlpha = borderAlpha,
-        highlightPressed = highlighted,
+        highlightPressed = remember { derivedStateOf { pressAnim.value > 0.12f } }.value,
         pressProgress = { pressAnim.value },
         touchOffset = { touchPoint },
         pressGlowAlpha = if (isDark) 0.30f else 0.36f,
@@ -777,7 +772,7 @@ fun LiquidGlassCapsuleButton(
     var touchPoint by remember { mutableStateOf(Offset.Unspecified) }
     // 无色清透玻璃底（原先是黑色半透明压暗）
     val resolvedTint = tintColor ?: PrismGlassTint.control(isDark, isPureGlass)
-    val highlighted by remember { derivedStateOf { pressAnim.value > 0.12f } }
+    val swell = pressAnim.value.coerceAtLeast(0f)
     // 参考库 nativePressGrowth：按下时最长边固定长 12dp（约 100dp 宽的胶囊 ≈ 1.12x，小按钮胀得多、大胶囊胀得少）
     val growthPx = with(LocalDensity.current) { 12.dp.toPx() }
 
@@ -824,13 +819,11 @@ fun LiquidGlassCapsuleButton(
             tintColor = resolvedTint,
             blurRadius = blurRadius,
             // 胀开时折射更强：玻璃被按鼓、边缘弯得更明显
-            refractionHeight = refractionHeight,
-            refractionAmount = refractionAmount,
-            pressLensHeight = 2.dp,
-            pressLensAmount = 6.dp,
+            refractionHeight = refractionHeight + 2.dp * swell,
+            refractionAmount = refractionAmount + 6.dp * swell,
             borderWidth = borderWidth,
             borderAlpha = borderAlpha,
-            highlightPressed = highlighted,
+            highlightPressed = remember { derivedStateOf { pressAnim.value > 0.12f } }.value,
             pressProgress = { pressAnim.value },
             touchOffset = { touchPoint },
             pressGlowAlpha = if (isDark) 0.28f else 0.34f,
@@ -1181,12 +1174,10 @@ fun PrismBottomDock(
         }
     }
 
-    val activeVisualIndex by remember(tabWidthPx, selectedIndex) {
-        derivedStateOf {
-            if (tabWidthPx > 0f) {
-                (dragOffsetPx.value / tabWidthPx).roundToInt().coerceIn(0, tabCount - 1)
-            } else selectedIndex
-        }
+    val activeVisualIndex = if (tabWidthPx > 0f) {
+        (dragOffsetPx.value / tabWidthPx).roundToInt().coerceIn(0, tabCount - 1)
+    } else {
+        selectedIndex
     }
 
     val dockHeight = 60.dp
@@ -1407,12 +1398,11 @@ fun PrismBottomDock(
                     }
                 }
         ) {
-            val showLens = enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f
             // LAYER 1: frosted pill + tabs row
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (showLens) Modifier.layerBackdrop(barWithTabsBackdrop) else Modifier)
+                    .then(if (enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f) Modifier.layerBackdrop(barWithTabsBackdrop) else Modifier)
             ) {
                 Box(
                     modifier = Modifier
@@ -1464,13 +1454,13 @@ fun PrismBottomDock(
                         ) {
                             // 仅降级模式（关闭液态玻璃）用高光药丸当选中态；正常模式下由 LAYER 2 常驻的折射「选中透镜」负责。
                             if (!enableLiquidGlass && tabWidthPx > 0f) {
+                                val p = pressProgress.value
+                                val stretch = velocityStretch.value
                                 Box(
                                     modifier = Modifier
                                         .width(tabWidthDp)
                                         .fillMaxHeight()
                                         .graphicsLayer {
-                                            val p = pressProgress.value
-                                            val stretch = velocityStretch.value
                                             translationX = dragOffsetPx.value
                                             scaleX = 1f + stretch
                                             scaleY = 1f - stretch * 0.65f
@@ -1560,7 +1550,9 @@ fun PrismBottomDock(
             }
 
             // LAYER 2: 常驻「选中透镜」—— 选中 Tab 上始终浮着一枚真实折射的液态玻璃透镜，切换/拖动时带果冻形变滑移
-            if (showLens) {
+            if (enableLiquidGlass && !collapsed && collapseAnim < 0.1f && tabWidthPx > 0f) {
+                val p = pressProgress.value
+                val stretch = velocityStretch.value
                 val dropletRim = remember(isDark) {
                     Brush.linearGradient(
                         colors = listOf(
@@ -1582,7 +1574,6 @@ fun PrismBottomDock(
                             shape = { CircleShape },
                             effects = {
                                 vibrancy()
-                                val p = pressProgress.value
                                 if (optics.lens > 0f) lens(
                                     refractionHeight = (6f + 3f * p).dp.toPx(),
                                     refractionAmount = (8f + 6f * p).dp.toPx() * optics.lens,
@@ -1592,11 +1583,9 @@ fun PrismBottomDock(
                                 )
                             },
                             highlight = { Highlight(alpha = optics.light) },
-                            shadow = { Shadow(radius = 12.dp, alpha = if (pressProgress.value > 0.05f) 0.22f else 0.14f) },
+                            shadow = { Shadow(radius = 12.dp, alpha = if (p > 0.05f) 0.22f else 0.14f) },
                             layerBlock = {
                                 // 静止：严丝合缝停在选中 Tab 上；按住：略膨胀；拖动：速度驱动拉长/压扁 + anchor 朝手指偏移
-                                val p = pressProgress.value
-                                val stretch = velocityStretch.value
                                 translationX = dragOffsetPx.value + anchorTx.value
                                 translationY = rubberTy.value * 0.12f
                                 transformOrigin = TransformOrigin.Center
@@ -1605,7 +1594,6 @@ fun PrismBottomDock(
                                 alpha = 1f
                             },
                             onDrawSurface = {
-                                val p = pressProgress.value
                                 drawRect(
                                     Brush.radialGradient(
                                         colors = listOf(

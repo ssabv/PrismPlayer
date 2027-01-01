@@ -815,8 +815,8 @@ class MediaServerStore(context: Context) {
         }
     }
 
-    suspend fun loadEpisodeVersions(entryId: String, ep: MediaItem) = kotlinx.coroutines.coroutineScope {
-        val nodes = repo.servers.value
+    suspend fun loadEpisodeVersions(entryId: String, ep: MediaItem, aggregate: Boolean = true) = kotlinx.coroutines.coroutineScope {
+        val nodes = repo.servers.value.filter { aggregate || it.id == ep.serverId }
         val local = nodes.firstOrNull { it.id == ep.serverId } ?: return@coroutineScope
         val series = _detailEntries.value.firstOrNull { it.entryId == entryId }?.item ?: return@coroutineScope
         updateEntry(entryId) { it.copy(versionEpisodeId = ep.id, versionOptions = client.extractLocalVersionOptions(local, ep),

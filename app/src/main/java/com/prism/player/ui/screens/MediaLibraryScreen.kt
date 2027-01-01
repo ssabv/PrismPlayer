@@ -80,6 +80,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.components.CardPlacement
 import com.prism.player.ui.components.glassSource
 import com.prism.player.ui.components.rememberCardImageRequest
@@ -316,42 +317,79 @@ fun MediaLibraryScreen(
         )
     }
 
-    // The pager already loads the two adjacent covers. Only warm their logos
-    // and the current detail backdrop, sequentially, once the visible page settles.
+    // Preload nearby artwork only while the settled carousel is visible.
     var readyImage by remember { mutableStateOf<String?>(null) }
     val visibleKey = activeHeroItem?.let { "${it.serverId}:${it.id}:${it.primaryTag}:${it.backdropTag}:$isWideHero" }
     val currentReady = visibleKey != null && visibleKey == readyImage
-    val heroSettled by remember(pagerState) {
-        derivedStateOf { !pagerState.isScrollInProgress && pagerState.currentPage == pagerState.settledPage }
-    }
-    LaunchedEffect(heroIdsKey, visibleKey, currentReady, heroAutoVisible, heroSettled) {
-        if (!currentReady || !heroAutoVisible || !heroSettled || activeHeroItem == null) return@LaunchedEffect
+    val prefetchedHeroKeys = remember(heroIdsKey, isWideHero) { mutableSetOf<String>() }
+    LaunchedEffect(heroIdsKey, isWideHero, currentReady, heroAutoVisible, pagerState.settledPage, pagerState.isScrollInProgress) {
+        if (!currentReady || !heroAutoVisible || serverHeroItems.isEmpty()) return@LaunchedEffect
+        if (pagerState.isScrollInProgress || pagerState.currentPage != pagerState.settledPage) return@LaunchedEffect
         kotlinx.coroutines.delay(300L)
-        val order = com.prism.player.core.player.HeroPrefetchLogic.orderedPrefetchIndices(
-            currentIndex = displayedHeroIdx,
-            totalCount = serverHeroItems.size,
-            maxPrefetch = 2
-        )
-        for (index in order) {
-            val target = serverHeroItems[index]
-            val url = target.logoUrl?.takeIf { it.isNotBlank() } ?: continue
-            ImageCacheHelper.prefetch(
-                context,
-                ImageCacheHelper.buildCachedImageRequest(context, url, target.id, "logo", target.logoTag, "w720")
-            )
-        }
-        if (!isWideHero) {
-            val url = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
+        if (!isWideHero && activeHeroItem != null) {
+            val detailBackdropUrl = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
                 activeHeroItem.heroBackdropUrl.ifBlank { activeHeroItem.backdropUrl },
                 com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH, 92
             )
-            if (url.isNotBlank()) {
+            val bdKey = "bd:${activeHeroItem.id}:${activeHeroItem.backdropTag}"
+            if (detailBackdropUrl.isNotBlank() && prefetchedHeroKeys.add(bdKey)) {
                 ImageCacheHelper.prefetch(
                     context,
                     ImageCacheHelper.buildCachedImageRequest(
-                        context, url, activeHeroItem.id, "backdrop", activeHeroItem.backdropTag, "w1600"
+                        context, detailBackdropUrl, activeHeroItem.id, "backdrop", activeHeroItem.backdropTag, "w1600"
                     )
                 )
+            }
+        }
+        val order = com.prism.player.core.player.HeroPrefetchLogic.orderedPrefetchIndices(
+            currentIndex = displayedHeroIdx,
+            totalCount = serverHeroItems.size,
+            maxPrefetch = 4
+        )
+        order.forEachIndexed { step, idx ->
+            val target = serverHeroItems.getOrNull(idx) ?: return@forEachIndexed
+            val targetPrimary = com.prism.player.core.player.PosterQualityLogic.resolveHeroPrimaryUrl(
+                target.heroPrimaryUrl, target.primaryUrl
+            )
+            val targetBackdrop = com.prism.player.core.player.PosterQualityLogic.upgradeEmbyImageUrl(
+                target.heroBackdropUrl.ifBlank { target.backdropUrl },
+                com.prism.player.core.player.PosterQualityLogic.HERO_BACKDROP_MAX_WIDTH,
+                92
+            )
+            val targetImg = if (isWideHero) targetBackdrop.ifBlank { targetPrimary } else targetPrimary.ifBlank { targetBackdrop }
+            val targetType = if (isWideHero) {
+                if (targetBackdrop.isNotBlank()) "backdrop" else "primary"
+            } else {
+                if (targetPrimary.isNotBlank()) "primary" else "backdrop"
+            }
+            val targetTag = if (targetType == "backdrop") target.backdropTag else target.primaryTag
+            val targetTier = if (targetType == "backdrop") "w1600" else "w1200"
+            val heroPrefetchKey = "hero:${target.id}:$targetType:$targetTag:$targetTier"
+            if (targetImg.isNotBlank() && prefetchedHeroKeys.add(heroPrefetchKey)) {
+                ImageCacheHelper.prefetch(
+                    context,
+                    ImageCacheHelper.buildCachedImageRequest(
+                        context = context,
+                        url = targetImg,
+                        itemId = target.id,
+                        imageType = targetType,
+                        imageTag = targetTag,
+                        sizeTier = targetTier,
+                        placeholderKey = ImageCacheHelper.cacheKey(target.id, "primary", target.primaryTag, "w600")
+                    )
+                )
+            }
+            val logoPrefetchKey = "logo:${target.id}:${target.logoTag}"
+            if (!target.logoUrl.isNullOrBlank() && prefetchedHeroKeys.add(logoPrefetchKey)) {
+                ImageCacheHelper.prefetch(
+                    context,
+                    ImageCacheHelper.buildCachedImageRequest(
+                        context, target.logoUrl, target.id, "logo", target.logoTag, "w720"
+                    )
+                )
+            }
+            if ((step + 1) % 2 == 0) {
+                kotlinx.coroutines.delay(60L)
             }
         }
     }
@@ -1045,6 +1083,7 @@ fun MediaLibraryScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
+                                                .repaintBoundary()
                                                 .then(resumePlacement.modifier)
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(cardSurface)
@@ -1782,6 +1821,7 @@ private fun PosterShelfCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .repaintBoundary()
                 .then(cardPlacement.modifier)
                 .clip(RoundedCornerShape(15.dp))
                 .background(surface)
