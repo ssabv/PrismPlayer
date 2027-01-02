@@ -66,6 +66,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -143,14 +144,12 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Subtitles
@@ -293,6 +292,7 @@ import io.github.peerless2012.ass.media.AssHandler
 import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -308,7 +308,7 @@ private val PanelEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 private enum class GestureMode { NONE, BRIGHTNESS, VOLUME, SEEK, LONG_PRESS }
 
-private enum class PlayerMenuPage(val title: String, val anchorBottom: Boolean) {
+private enum class PlayerMenuPage(val title: String, val inToolPanel: Boolean) {
     SKIP("片头片尾", false),
     DANMAKU("弹幕", false),
     ENGINE("播放内核", false),
@@ -320,6 +320,8 @@ private enum class PlayerMenuPage(val title: String, val anchorBottom: Boolean) 
     RESOURCES("播放资源", true),
     SPEED("倍速", true),
     EPISODES("选集", true),
+    QUICK_AUDIO("切换音轨", true),
+    QUICK_SUBTITLE("切换字幕", true),
     AUDIO("音轨", true),
     SUBTITLE("字幕", true)
 }
@@ -694,8 +696,13 @@ fun PlayerScreen(
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val spacious = LocalConfiguration.current.screenWidthDp >= 540
-    val controlSize = if (spacious) 50.dp else 44.dp
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val spacious = screenWidthDp >= 540
+    val controlSize = when {
+        spacious -> 50.dp
+        screenWidthDp < 360 -> 40.dp
+        else -> 44.dp
+    }
     val controlIcon = if (spacious) 27.dp else 24.dp
 
     // 遵守「默认显示诊断 HUD」设置（用户也可在「更多设置」里实时开关）
@@ -745,10 +752,14 @@ fun PlayerScreen(
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var autoPlayedCount by remember { mutableIntStateOf(0) }
     var menuPage by remember { mutableStateOf<PlayerMenuPage?>(null) }
-    var renderedTopMenu by remember { mutableStateOf<PlayerMenuPage?>(null) }
-    var renderedBottomMenu by remember { mutableStateOf<PlayerMenuPage?>(null) }
-    var topOrigin by remember { mutableStateOf<Rect?>(null) }
-    var bottomOrigin by remember { mutableStateOf<Rect?>(null) }
+    var renderedSettingsMenu by remember { mutableStateOf<PlayerMenuPage?>(null) }
+    var renderedToolMenu by remember { mutableStateOf<PlayerMenuPage?>(null) }
+    fun openMenu(page: PlayerMenuPage) {
+        if (page.inToolPanel) renderedToolMenu = page else renderedSettingsMenu = page
+        menuPage = if (menuPage == page) null else page
+    }
+    var settingsOrigin by remember { mutableStateOf<Rect?>(null) }
+    var toolOrigin by remember { mutableStateOf<Rect?>(null) }
     val toolsScroll = rememberScrollState()
     var dmSubPage by remember { mutableStateOf(DanmakuPanelPage.ROOT) }
     var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
@@ -820,16 +831,6 @@ fun PlayerScreen(
         if (isInPipMode) restoreSystemBrightness()
     }
 
-    LaunchedEffect(menuPage) {
-        when (val p = menuPage) {
-            null -> Unit
-            else -> if (p.anchorBottom) renderedBottomMenu = p else renderedTopMenu = p
-        }
-        if (menuPage != null && menuPage != PlayerMenuPage.DANMAKU) {
-            dmSubPage = DanmakuPanelPage.ROOT
-        }
-    }
-
     // 子浮窗展开状态
     var subSubPage by remember { mutableStateOf(SubtitlePanelPage.ROOT) }
     var dmStyleExpanded by remember { mutableStateOf(false) }
@@ -847,6 +848,11 @@ fun PlayerScreen(
     var dmFinished by remember { mutableStateOf(0) }
     var dmSearchJob by remember { mutableStateOf<Job?>(null) }
     var dmLoadJob by remember { mutableStateOf<Job?>(null) }
+    fun setDanmakuEnabled(enabled: Boolean) {
+        if (!enabled) dmLoadJob?.cancel()
+        showDanmaku = enabled
+        onUpdateSettings { it.copy(danmakuEnabled = enabled) }
+    }
     var dmLimit by remember { mutableStateOf(20) }
     var dmCandidates by remember { mutableStateOf<List<DanmakuAnimeCandidate>>(emptyList()) }
     var expandedAnimeKey by remember { mutableStateOf<String?>(null) }
@@ -926,7 +932,7 @@ fun PlayerScreen(
     }
 
     // 播放中控条自动隐藏
-    LaunchedEffect(showControls, state.isPlaying, menuPage, autoHide, isDraggingSlider) {
+    LaunchedEffect(showControls, state.isPlaying, menuPage, autoHide, isDraggingSlider, showDanmaku) {
         if (autoHide && !isDraggingSlider && showControls && state.isPlaying && menuPage == null) {
             delay(4500L)
             showControls = false
@@ -1027,7 +1033,7 @@ fun PlayerScreen(
         dmLoadJob = scope.launch {
             danmakuStatus = "正在拉取 ${ep.title}…"
             val (list, msg) = DanmakuEngine.fetchCommentsByEpisodeId(anime.sourceUrl, ep.episodeId, settings.danmakuConvertToSimplified)
-            if (reqContentKey != stableContentKey) return@launch
+            if (!isActive || reqContentKey != stableContentKey) return@launch
             val displayMsg = if (list.isNotEmpty()) "${anime.sourceName} · ${ep.title} · ${list.size} 条（已记忆同源）" else msg
             danmakuStatus = displayMsg
             if (list.isNotEmpty()) {
@@ -1076,7 +1082,7 @@ fun PlayerScreen(
                         context = context,
                         seriesKey = reqSeriesKey
                     )
-                    if (reqContentKey != stableContentKey) return@launch
+                    if (!isActive || reqContentKey != stableContentKey) return@launch
                     danmakuItems = result.comments
                     danmakuStatus = result.summary
                     if (reqCacheKey != null && result.comments.isNotEmpty()) {
@@ -1106,6 +1112,22 @@ fun PlayerScreen(
     // Track IDs are engine-local. Match metadata, and wait independently for audio and subtitles.
     var audioRestored by remember(activeEngineType, state.currentSource?.uri) { mutableStateOf(false) }
     var subRestored by remember(activeEngineType, state.currentSource?.uri, settings.preferredSubLang, settings.enableEmbeddedSubtitles) { mutableStateOf(false) }
+    fun selectAudio(track: TrackInfo) {
+        audioRestored = true
+        controller.selectAudioTrack(track.id)
+        if (settings.rememberSeriesTracks && trackKey != null && !track.isOff) {
+            trackPrefs?.saveAudio(trackKey, track.language, track.rawTitle.ifBlank { track.title }, track.codec)
+        }
+        menuPage = null
+    }
+    fun selectSubtitle(track: TrackInfo) {
+        subRestored = true
+        controller.selectSubtitleTrack(track.id)
+        if (settings.rememberSeriesTracks && trackKey != null) {
+            trackPrefs?.saveSubtitle(trackKey, track.language, track.rawTitle.ifBlank { track.title }, track.isOff, track.codec)
+        }
+        menuPage = null
+    }
     val sidecar = controller.initialTracks?.subtitle?.takeIf { it.externalIndex != null }
     val sidecarFile = remember(state.currentSource?.uri, sidecar) {
         sidecar?.let {
@@ -1334,7 +1356,7 @@ fun PlayerScreen(
             menuPage == PlayerMenuPage.DANMAKU && dmSubPage != DanmakuPanelPage.ROOT -> dmSubPage = DanmakuPanelPage.ROOT
             menuPage == PlayerMenuPage.SUBTITLE && subSubPage != SubtitlePanelPage.ROOT -> subSubPage = SubtitlePanelPage.ROOT
             menuPage == PlayerMenuPage.TIMER || menuPage == PlayerMenuPage.DIAGNOSTICS ||
-                menuPage == PlayerMenuPage.IMAGE_ENHANCE -> menuPage = PlayerMenuPage.MORE
+                menuPage == PlayerMenuPage.IMAGE_ENHANCE -> openMenu(PlayerMenuPage.MORE)
             menuPage != null -> menuPage = null
             else -> {
                 controller.pause()
@@ -2044,6 +2066,7 @@ fun PlayerScreen(
         }
 
         // 跳过片头/片尾清透胶囊（带平滑进出动画与自适应高度）
+        val bannerEndPadding = if (controlsVisible) controlSize + 36.dp else 22.dp
         val skipBottomPad by animateDpAsState(
             targetValue = if (showControls) 118.dp else 26.dp,
             animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
@@ -2057,7 +2080,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .displayCutoutPadding()
-                .padding(end = 22.dp, bottom = skipBottomPad)
+                .padding(end = bannerEndPadding, bottom = skipBottomPad)
                 .zIndex(3f)
         ) {
             val seg = activeSegment
@@ -2091,7 +2114,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .displayCutoutPadding()
-                .padding(end = 22.dp, bottom = skipBottomPad)
+                .padding(end = bannerEndPadding, bottom = skipBottomPad)
                 .zIndex(3f)
         ) {
             val undo = pendingSkipUndo
@@ -2141,7 +2164,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .displayCutoutPadding()
-                    .padding(end = 22.dp, bottom = if (showControls) 124.dp else 58.dp)
+                    .padding(end = bannerEndPadding, bottom = if (showControls) 124.dp else 58.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0x380B1018))
                     .background(
@@ -2545,7 +2568,7 @@ fun PlayerScreen(
                             onEnterPip()
                         }
 
-                        PlayerIconBtn(onAnchor = { topOrigin = it },
+                        PlayerIconBtn(onAnchor = { settingsOrigin = it },
                             icon = Icons.Outlined.FastForward,
                             glyph = PlayerGlyph.SKIP,
                             contentDescription = "片头片尾",
@@ -2555,27 +2578,10 @@ fun PlayerScreen(
                             size = controlSize,
                             iconSize = controlIcon
                         ) {
-                            renderedTopMenu = PlayerMenuPage.SKIP
-                            menuPage = if (menuPage == PlayerMenuPage.SKIP) null else PlayerMenuPage.SKIP
+                            openMenu(PlayerMenuPage.SKIP)
                         }
 
-                        PlayerIconBtn(onAnchor = { topOrigin = it },
-                            icon = Icons.Outlined.ChatBubbleOutline,
-                            glyph = PlayerGlyph.DANMAKU,
-                            glyphActive = showDanmaku,
-                            contentDescription = "弹幕",
-                            tint = Color.White,
-                            isSelected = menuPage == PlayerMenuPage.DANMAKU,
-                            showAccentDot = false,
-                            size = controlSize,
-                            iconSize = controlIcon
-                        ) {
-                            renderedTopMenu = PlayerMenuPage.DANMAKU
-                            dmSubPage = DanmakuPanelPage.ROOT
-                            menuPage = if (menuPage == PlayerMenuPage.DANMAKU) null else PlayerMenuPage.DANMAKU
-                        }
-
-                        PlayerIconBtn(onAnchor = { topOrigin = it },
+                        PlayerIconBtn(onAnchor = { settingsOrigin = it },
                             icon = Icons.Outlined.Memory,
                             glyph = PlayerGlyph.ENGINE,
                             contentDescription = "播放内核",
@@ -2584,11 +2590,10 @@ fun PlayerScreen(
                             size = controlSize,
                             iconSize = controlIcon
                         ) {
-                            renderedTopMenu = PlayerMenuPage.ENGINE
-                            menuPage = if (menuPage == PlayerMenuPage.ENGINE) null else PlayerMenuPage.ENGINE
+                            openMenu(PlayerMenuPage.ENGINE)
                         }
 
-                        PlayerIconBtn(onAnchor = { topOrigin = it },
+                        PlayerIconBtn(onAnchor = { settingsOrigin = it },
                             icon = Icons.Outlined.AspectRatio,
                             glyph = PlayerGlyph.ASPECT,
                             contentDescription = "画面比例",
@@ -2597,11 +2602,10 @@ fun PlayerScreen(
                             size = controlSize,
                             iconSize = controlIcon
                         ) {
-                            renderedTopMenu = PlayerMenuPage.ASPECT
-                            menuPage = if (menuPage == PlayerMenuPage.ASPECT) null else PlayerMenuPage.ASPECT
+                            openMenu(PlayerMenuPage.ASPECT)
                         }
 
-                        PlayerIconBtn(onAnchor = { topOrigin = it },
+                        PlayerIconBtn(onAnchor = { settingsOrigin = it },
                             icon = Icons.Rounded.MoreHoriz,
                             glyph = PlayerGlyph.MORE,
                             contentDescription = "更多设置",
@@ -2612,8 +2616,7 @@ fun PlayerScreen(
                             size = controlSize,
                             iconSize = controlIcon
                         ) {
-                            renderedTopMenu = PlayerMenuPage.MORE
-                            menuPage = if (menuPage == PlayerMenuPage.MORE) null else PlayerMenuPage.MORE
+                            openMenu(PlayerMenuPage.MORE)
                         }
                     }
                 }
@@ -2685,7 +2688,38 @@ fun PlayerScreen(
                         PrismPlayerIcon(PlayerGlyph.LOCK_OPEN, tint = Color.White, size = 26.dp)
                     }
 
-
+                    Column(
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .displayCutoutPadding().navigationBarsPadding()
+                            .padding(end = if (spacious) 24.dp else 12.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.26f)),
+                        verticalArrangement = Arrangement.spacedBy(if (spacious) 6.dp else 2.dp)
+                    ) {
+                        PlayerIconBtn(onAnchor = { toolOrigin = it },
+                            icon = Icons.Outlined.Dns,
+                            glyph = PlayerGlyph.RESOURCES,
+                            contentDescription = "播放资源",
+                            tint = Color.White,
+                            isSelected = menuPage == PlayerMenuPage.RESOURCES,
+                            size = controlSize,
+                            iconSize = controlIcon
+                        ) {
+                            openMenu(PlayerMenuPage.RESOURCES)
+                        }
+                        PlayerIconBtn(onAnchor = { toolOrigin = it },
+                            icon = Icons.Outlined.Speed,
+                            glyph = PlayerGlyph.SPEED,
+                            contentDescription = "倍速",
+                            tint = Color.White,
+                            isSelected = menuPage == PlayerMenuPage.SPEED,
+                            showAccentDot = abs(state.speed - 1.0f) >= 0.01f,
+                            size = controlSize,
+                            iconSize = controlIcon
+                        ) {
+                            openMenu(PlayerMenuPage.SPEED)
+                        }
+                    }
                 }
 
                 val currentEp = playlist.getOrNull(currentPlaylistIdx)
@@ -2703,19 +2737,21 @@ fun PlayerScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .displayCutoutPadding()
-                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                        .padding(horizontal = if (spacious) 24.dp else 8.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    val seriesName = currentEp?.seriesName
-                    if (!seriesName.isNullOrBlank()) {
-                        Text(seriesName, fontSize = 12.sp, color = Color.White.copy(alpha = .8f), softWrap = true)
-                    }
-                    Text(listOfNotNull(episodeCode, currentEp?.name ?: title).joinToString("  "),
-                        color = Color.White, fontSize = if (spacious) 17.sp else 15.sp,
-                        fontWeight = FontWeight.SemiBold, softWrap = true)
-                    if (compactSpecSummary.isNotBlank()) {
-                        Text(compactSpecSummary, fontSize = 11.sp, color = Color.White.copy(alpha = .76f),
-                            softWrap = true, style = tnumStyle)
+                    Column(Modifier.padding(end = controlSize + 12.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        val seriesName = currentEp?.seriesName
+                        if (!seriesName.isNullOrBlank()) {
+                            Text(seriesName, fontSize = 12.sp, color = Color.White.copy(alpha = .8f), softWrap = true)
+                        }
+                        Text(listOfNotNull(episodeCode, currentEp?.name ?: title).joinToString("  "),
+                            color = Color.White, fontSize = if (spacious) 17.sp else 15.sp,
+                            fontWeight = FontWeight.SemiBold, softWrap = true)
+                        if (compactSpecSummary.isNotBlank()) {
+                            Text(compactSpecSummary, fontSize = 11.sp, color = Color.White.copy(alpha = .76f),
+                                softWrap = true, style = tnumStyle)
+                        }
                     }
 
                     Row(
@@ -2777,7 +2813,8 @@ fun PlayerScreen(
                                 icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 glyph = if (state.isPlaying) PlayerGlyph.PAUSE else PlayerGlyph.PLAY,
                                 contentDescription = if (state.isPlaying) "暂停" else "播放",
-                                size = if (spacious) 64.dp else 56.dp, iconSize = if (spacious) 40.dp else 35.dp
+                                size = if (spacious) 64.dp else if (screenWidthDp < 360) 48.dp else 56.dp,
+                                iconSize = if (spacious) 40.dp else 35.dp
                             ) { controller.togglePlayPause() }
                             PlayerIconBtn(Icons.Rounded.SkipNext, "下一集", glyph = PlayerGlyph.NEXT, size = controlSize, iconSize = controlIcon,
                                 enabled = nextEpisode != null && onPlayEpisode != null) {
@@ -2793,33 +2830,47 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (spacious) 6.dp else 0.dp)
                         ) {
-                            PlayerIconBtn(onAnchor = { bottomOrigin = it },
-                                icon = Icons.Outlined.Dns,
-                                glyph = PlayerGlyph.RESOURCES,
-                                contentDescription = "播放资源",
-                                tint = Color.White,
-                                isSelected = menuPage == PlayerMenuPage.RESOURCES,
+                            PlayerIconBtn(
+                                icon = Icons.Outlined.ChatBubbleOutline,
+                                glyph = PlayerGlyph.DANMAKU,
+                                glyphActive = showDanmaku,
+                                contentDescription = "弹幕",
+                                isSelected = menuPage == PlayerMenuPage.DANMAKU,
                                 size = controlSize,
-                                iconSize = controlIcon
-                            ) {
-                                renderedBottomMenu = PlayerMenuPage.RESOURCES
-                                menuPage = if (menuPage == PlayerMenuPage.RESOURCES) null else PlayerMenuPage.RESOURCES
-                            }
-                            PlayerIconBtn(onAnchor = { bottomOrigin = it },
-                                icon = Icons.Outlined.Speed,
-                                glyph = PlayerGlyph.SPEED,
-                                contentDescription = "倍速",
-                                tint = Color.White,
-                                isSelected = menuPage == PlayerMenuPage.SPEED,
-                                showAccentDot = abs(state.speed - 1.0f) >= 0.01f,
-                                size = controlSize,
-                                iconSize = controlIcon
-                            ) {
-                                renderedBottomMenu = PlayerMenuPage.SPEED
-                                menuPage = if (menuPage == PlayerMenuPage.SPEED) null else PlayerMenuPage.SPEED
-                            }
+                                iconSize = controlIcon,
+                                onAnchor = { settingsOrigin = it },
+                                onLongClick = {
+                                    dmSubPage = DanmakuPanelPage.ROOT
+                                    openMenu(PlayerMenuPage.DANMAKU)
+                                }
+                            ) { setDanmakuEnabled(!showDanmaku) }
 
-                            PlayerIconBtn(onAnchor = { bottomOrigin = it },
+                            PlayerIconBtn(
+                                icon = Icons.Outlined.Headphones,
+                                glyph = PlayerGlyph.AUDIO,
+                                contentDescription = "音轨",
+                                isSelected = menuPage == PlayerMenuPage.AUDIO || menuPage == PlayerMenuPage.QUICK_AUDIO,
+                                size = controlSize,
+                                iconSize = controlIcon,
+                                onAnchor = { toolOrigin = it },
+                                onLongClick = { openMenu(PlayerMenuPage.AUDIO) }
+                            ) { openMenu(PlayerMenuPage.QUICK_AUDIO) }
+
+                            PlayerIconBtn(
+                                icon = Icons.Outlined.Subtitles,
+                                glyph = PlayerGlyph.SUBTITLE,
+                                contentDescription = "字幕",
+                                isSelected = menuPage == PlayerMenuPage.SUBTITLE || menuPage == PlayerMenuPage.QUICK_SUBTITLE,
+                                size = controlSize,
+                                iconSize = controlIcon,
+                                onAnchor = { toolOrigin = it },
+                                onLongClick = {
+                                    subSubPage = SubtitlePanelPage.ROOT
+                                    openMenu(PlayerMenuPage.SUBTITLE)
+                                }
+                            ) { openMenu(PlayerMenuPage.QUICK_SUBTITLE) }
+
+                            PlayerIconBtn(
                                 icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
                                 glyph = PlayerGlyph.EPISODES,
                                 contentDescription = "选集",
@@ -2829,38 +2880,10 @@ fun PlayerScreen(
                                 iconSize = controlIcon
                             ) {
                                 if (hasEpisodes) {
-                                    renderedBottomMenu = PlayerMenuPage.EPISODES
                                     menuPage = if (menuPage == PlayerMenuPage.EPISODES) null else PlayerMenuPage.EPISODES
                                 } else {
                                     Toast.makeText(context, if (queueLoading) "正在读取剧集…" else "暂无可用剧集", Toast.LENGTH_SHORT).show()
                                 }
-                            }
-
-                            PlayerIconBtn(onAnchor = { bottomOrigin = it },
-                                icon = Icons.Outlined.Headphones,
-                                glyph = PlayerGlyph.AUDIO,
-                                contentDescription = "音轨",
-                                tint = Color.White,
-                                isSelected = menuPage == PlayerMenuPage.AUDIO,
-                                size = controlSize,
-                                iconSize = controlIcon
-                            ) {
-                                renderedBottomMenu = PlayerMenuPage.AUDIO
-                                menuPage = if (menuPage == PlayerMenuPage.AUDIO) null else PlayerMenuPage.AUDIO
-                            }
-
-                            PlayerIconBtn(onAnchor = { bottomOrigin = it },
-                                icon = Icons.Outlined.Subtitles,
-                                glyph = PlayerGlyph.SUBTITLE,
-                                contentDescription = "字幕",
-                                tint = Color.White,
-                                isSelected = menuPage == PlayerMenuPage.SUBTITLE,
-                                size = controlSize,
-                                iconSize = controlIcon
-                            ) {
-                                renderedBottomMenu = PlayerMenuPage.SUBTITLE
-                                subSubPage = SubtitlePanelPage.ROOT
-                                menuPage = if (menuPage == PlayerMenuPage.SUBTITLE) null else PlayerMenuPage.SUBTITLE
                             }
                         }
                     }
@@ -2879,20 +2902,25 @@ fun PlayerScreen(
             )
         }
 
-        // 顶部右上就近展开 iOS 磨砂浮窗（片头片尾 / 弹幕 / 内核切换 / 画幅 / 更多设置）
-        val topMenuPage = menuPage?.takeIf { !it.anchorBottom }
+        // 弹幕与其他多级设置共用面板，从右下角的弹幕按钮展开。
+        val settingsMenuPage = menuPage?.takeIf { !it.inToolPanel }
+        val fromDanmaku = renderedSettingsMenu == PlayerMenuPage.DANMAKU
         PlayerMenuReveal(
-            visible = topMenuPage != null,
-            origin = topOrigin,
-            fromBottom = false,
+            visible = settingsMenuPage != null,
+            origin = settingsOrigin,
+            fromBottom = fromDanmaku,
             modifier = Modifier
-                .zIndex(4f).imePadding().statusBarsPadding().navigationBarsPadding().align(Alignment.TopEnd)
-
+                .zIndex(4f).imePadding().statusBarsPadding().navigationBarsPadding()
+                .align(if (fromDanmaku) Alignment.BottomEnd else Alignment.TopEnd)
                 .displayCutoutPadding()
-                .padding(top = 64.dp, end = 18.dp)
+                .padding(
+                    top = if (fromDanmaku) 0.dp else 64.dp,
+                    bottom = if (fromDanmaku) 76.dp else 0.dp,
+                    end = 18.dp
+                )
         ) {
             AnimatedContent(
-                targetState = renderedTopMenu,
+                targetState = renderedSettingsMenu,
                 transitionSpec = {
                     val enteringSub = targetState in setOf(
                         PlayerMenuPage.IMAGE_ENHANCE,
@@ -2915,9 +2943,9 @@ fun PlayerScreen(
                             fadeIn(tween(180)) togetherWith fadeOut(tween(130))
                     }
                 },
-                label = "topMenuPageAnim"
-            ) { currentTopPage ->
-            when (currentTopPage) {
+                label = "settingsMenuPageAnim"
+            ) { currentSettingsPage ->
+            when (currentSettingsPage) {
                     PlayerMenuPage.SKIP -> PlayerFloatingPanel(videoBackdrop,
                         title = "片头片尾",
                         width = 278.dp,
@@ -3081,10 +3109,7 @@ fun PlayerScreen(
                                         subtitle = "",
                                         checked = showDanmaku,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) { v ->
-                                        showDanmaku = v
-                                        onUpdateSettings { it.copy(danmakuEnabled = v) }
-                                    }
+                                    ) { enabled -> setDanmakuEnabled(enabled) }
                                 }
 
                                 DanmakuPanelPage.SEARCH -> Column(
@@ -3693,7 +3718,7 @@ fun PlayerScreen(
                                 trailingText = enhanceSummary,
                                 showArrow = true
                             ) {
-                                menuPage = PlayerMenuPage.IMAGE_ENHANCE
+                                openMenu(PlayerMenuPage.IMAGE_ENHANCE)
                             }
                             val sleepLabel = when {
                                 sleepTimerOption == -1 -> "播完本集"
@@ -3701,10 +3726,10 @@ fun PlayerScreen(
                                 else -> "关闭"
                             }
                             PanelMenuRow(Icons.Rounded.Timer, "定时关闭", trailingText = sleepLabel, showArrow = true) {
-                                menuPage = PlayerMenuPage.TIMER
+                                openMenu(PlayerMenuPage.TIMER)
                             }
                             PanelMenuRow(Icons.Rounded.BugReport, "OSD 与播放诊断", trailingText = if (showHud) "已开启" else "关闭", showArrow = true) {
-                                menuPage = PlayerMenuPage.DIAGNOSTICS
+                                openMenu(PlayerMenuPage.DIAGNOSTICS)
                             }
                             PanelMenuRow(
                                 icon = Icons.Rounded.Cast,
@@ -3731,7 +3756,7 @@ fun PlayerScreen(
                         title = "画质增强",
                         width = 304.dp,
                         maxHeight = (screenHeightDp * 0.80f).dp,
-                        onParent = { menuPage = PlayerMenuPage.MORE },
+                        onParent = { openMenu(PlayerMenuPage.MORE) },
                         onClose = { menuPage = null }
                     ) {
                         Column(
@@ -3798,20 +3823,20 @@ fun PlayerScreen(
                     }
                     PlayerMenuPage.TIMER -> PlayerFloatingPanel(videoBackdrop,
                         title = "定时关闭", width = 276.dp, maxHeight = (screenHeightDp * 0.8f).dp,
-                        onParent = { menuPage = PlayerMenuPage.MORE }, onClose = { menuPage = null }
+                        onParent = { openMenu(PlayerMenuPage.MORE) }, onClose = { menuPage = null }
                     ) {
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                             listOf(0 to "关闭", 15 to "15 分钟", 30 to "30 分钟", 60 to "60 分钟", -1 to "播完本集").forEach { (opt, label) ->
                                 PanelMenuRow(Icons.Rounded.Timer, label, trailingText = if (sleepTimerOption == opt) "✓" else "") {
                                     sleepTimerOption = opt
-                                    menuPage = PlayerMenuPage.MORE
+                                    openMenu(PlayerMenuPage.MORE)
                                 }
                             }
                         }
                     }
                     PlayerMenuPage.DIAGNOSTICS -> PlayerFloatingPanel(videoBackdrop,
                         title = "播放诊断", width = 290.dp, maxHeight = (screenHeightDp * 0.78f).dp,
-                        onParent = { menuPage = PlayerMenuPage.MORE }, onClose = { menuPage = null }
+                        onParent = { openMenu(PlayerMenuPage.MORE) }, onClose = { menuPage = null }
                     ) {
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                             PanelSwitchRow(
@@ -4013,28 +4038,19 @@ fun PlayerScreen(
             }
         }
 
-        val bottomMenuPage = menuPage?.takeIf { it.anchorBottom && it != PlayerMenuPage.EPISODES }
-        val localDensity = androidx.compose.ui.platform.LocalDensity.current
-        val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
-        val speedEndPadDp = remember(renderedBottomMenu, bottomOrigin, screenWidthDp) {
-            if (renderedBottomMenu == PlayerMenuPage.SPEED && bottomOrigin != null) {
-                val screenWidthPx = screenWidthDp * localDensity.density
-                val distFromRightDp = ((screenWidthPx - bottomOrigin!!.center.x) / localDensity.density).coerceAtLeast(18f)
-                (distFromRightDp - 64f).coerceIn(18f, (screenWidthDp - 146f).coerceAtLeast(18f)).dp
-            } else {
-                18.dp
-            }
-        }
+        val toolMenuPage = menuPage?.takeIf { it.inToolPanel && it != PlayerMenuPage.EPISODES }
+        val sideMenu = renderedToolMenu == PlayerMenuPage.SPEED || renderedToolMenu == PlayerMenuPage.RESOURCES
         PlayerMenuReveal(
-            visible = bottomMenuPage != null,
-            origin = bottomOrigin,
-            fromBottom = true,
+            visible = toolMenuPage != null,
+            origin = toolOrigin,
+            fromBottom = !sideMenu,
             modifier = Modifier
-                .zIndex(4f).imePadding().statusBarsPadding().navigationBarsPadding().align(Alignment.BottomEnd)
+                .zIndex(4f).imePadding().statusBarsPadding().navigationBarsPadding()
+                .align(if (sideMenu) Alignment.CenterEnd else Alignment.BottomEnd)
                 .displayCutoutPadding()
-                .padding(bottom = 76.dp, end = speedEndPadDp)
+                .padding(bottom = if (sideMenu) 0.dp else 76.dp, end = 18.dp)
         ) {
-            when (renderedBottomMenu) {
+            when (renderedToolMenu) {
                     PlayerMenuPage.RESOURCES -> PlayerFloatingPanel(videoBackdrop,
                         title = "播放资源",
                         width = 388.dp,
@@ -4320,54 +4336,20 @@ fun PlayerScreen(
                         }
                     }
 
-                    PlayerMenuPage.EPISODES -> PlayerFloatingPanel(videoBackdrop,
-                        title = "选集",
-                        width = 286.dp,
-                        maxHeight = (screenHeightDp * 0.64f).dp,
-                        showHeader = false,
-                        onClose = { menuPage = null }
-                    ) {
-                        val playEpFn = onPlayEpisode
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            PanelSectionLabel("选集 · 共 ${playlist.size} 集")
-                            LazyColumn(
-                                state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)),
-                                modifier = Modifier.heightIn(max = 260.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                items(playlist, key = { it.id }) { ep ->
-                                    val isCur = ep.id == state.currentSource?.mediaItemId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.10f)).border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                                            .background(if (isCur) IceCyan.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                playEpFn?.invoke(ep)
-                                                menuPage = null
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "E${ep.episodeNumber?.toString()?.padStart(2, '0') ?: "--"}",
-                                            color = if (isCur) Color.White else Color.White.copy(alpha = 0.56f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            style = tnumStyle
-                                        )
-                                        Text(
-                                            text = ep.name,
-                                            color = if (isCur) Color.White else Color.White.copy(alpha = 0.86f),
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isCur) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    }
+                    PlayerMenuPage.QUICK_AUDIO, PlayerMenuPage.QUICK_SUBTITLE -> {
+                        val audio = renderedToolMenu == PlayerMenuPage.QUICK_AUDIO
+                        val tracks = if (audio) state.audioTracks else state.subtitleTracks
+                        PlayerFloatingPanel(
+                            videoBackdrop, title = if (audio) "切换音轨" else "切换字幕",
+                            width = 264.dp, maxHeight = (screenHeightDp * 0.62f).dp,
+                            showHeader = false, onClose = { menuPage = null }
+                        ) {
+                            if (tracks.all { it.isOff }) {
+                                Text(if (audio) "暂无可用音轨" else "暂无可用字幕", color = Color.White,
+                                    fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+                            } else {
+                                TrackListMenu(tracks = tracks, compact = true) { track ->
+                                    if (audio) selectAudio(track) else selectSubtitle(track)
                                 }
                             }
                         }
@@ -4382,21 +4364,7 @@ fun PlayerScreen(
                     ) {
                         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             PanelSectionLabel("音轨")
-                            TrackListMenu(
-                                tracks = state.audioTracks,
-                                onSelect = { track ->
-                                    audioRestored = true
-                                    controller.selectAudioTrack(track.id)
-                                    if (settings.rememberSeriesTracks) {
-                                        trackKey?.let { key ->
-                                            if (!track.isOff) {
-                                                trackPrefs?.saveAudio(key, track.language, track.rawTitle.ifBlank { track.title }, track.codec)
-                                            }
-                                        }
-                                    }
-                                    menuPage = null
-                                }
-                            )
+                            TrackListMenu(tracks = state.audioTracks, onSelect = ::selectAudio)
                             PanelDivider()
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 PlayerSliderRow(
@@ -4492,19 +4460,7 @@ fun PlayerScreen(
                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(18.dp))
                                             Text("内封字幕", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                         }
-                                        TrackListMenu(
-                                            tracks = state.subtitleTracks,
-                                            onSelect = { track ->
-                                                subRestored = true
-                                                controller.selectSubtitleTrack(track.id)
-                                                if (settings.rememberSeriesTracks) {
-                                                    trackKey?.let { key ->
-                                                        trackPrefs?.saveSubtitle(key, track.language, track.rawTitle.ifBlank { track.title }, track.isOff, track.codec)
-                                                    }
-                                                }
-                                                menuPage = null
-                                            }
-                                        )
+                                        TrackListMenu(tracks = state.subtitleTracks, onSelect = ::selectSubtitle)
                                     }
 
                                     SubtitlePanelPage.SEARCH -> Column(
@@ -5229,6 +5185,7 @@ private fun PlayerGlassBackButton(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PlayerIconBtn(
     icon: ImageVector,
@@ -5243,6 +5200,7 @@ private fun PlayerIconBtn(
     glyph: PlayerGlyph? = null,
     glyphActive: Boolean = false,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -5261,6 +5219,9 @@ private fun PlayerIconBtn(
         }
     }
     val coordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    fun reportAnchor() {
+        coordinates[0]?.takeIf { it.isAttached }?.let { onAnchor?.invoke(it.boundsInRoot()) }
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -5272,10 +5233,19 @@ private fun PlayerIconBtn(
                 this.scaleY = s
             }
             .clip(CircleShape)
-            .clickable(
+            .combinedClickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = contentDescription,
+                onLongClickLabel = if (onLongClick != null) "打开${contentDescription}设置" else null,
+                onLongClick = onLongClick?.let { action ->
+                    {
+                        reportAnchor()
+                        action()
+                    }
+                },
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     scope.launch {
@@ -5289,7 +5259,7 @@ private fun PlayerIconBtn(
                             glowPulse.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
                         }
                     }
-                    coordinates[0]?.takeIf { it.isAttached }?.let { onAnchor?.invoke(it.boundsInRoot()) }
+                    reportAnchor()
                     onClick()
                 }
             ),
@@ -5441,6 +5411,7 @@ private fun PlayerSliderRow(
 @Composable
 private fun TrackListMenu(
     tracks: List<TrackInfo>,
+    compact: Boolean = false,
     onSelect: (TrackInfo) -> Unit
 ) {
     LazyColumn(
@@ -5472,7 +5443,7 @@ private fun TrackListMenu(
                         track.language.takeIf { it.isNotBlank() },
                         track.codec.substringAfter('/').takeIf { it.isNotBlank() }
                     ).joinToString(" · ")
-                    if (meta.isNotBlank() && !track.isOff) {
+                if (!compact && meta.isNotBlank() && !track.isOff) {
                         Text(meta, color = Color.White.copy(alpha = 0.46f), fontSize = 9.5.sp, maxLines = 1)
                     }
                 }
