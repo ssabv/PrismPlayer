@@ -62,6 +62,7 @@ internal fun TabletDetailHero(
     screenHeight: Int,
     background: Color,
     item: MediaItem,
+    episodeSynopsis: String?,
     target: MediaItem,
     playLabel: String,
     canPlay: Boolean,
@@ -75,7 +76,7 @@ internal fun TabletDetailHero(
     panel: @Composable () -> Unit
 ) {
     val compact = screenHeight < 650
-    val synopsis = item.overview
+    val synopsis = episodeSynopsis ?: item.overview
     val contentBottomPadding = if (compact) 58.dp else 81.dp
     val context = LocalContext.current
     val backdrop = remember(item.heroBackdropUrl, item.backdropUrl) {

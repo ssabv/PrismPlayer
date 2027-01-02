@@ -382,7 +382,8 @@ fun MediaDetailScreen(
     val secondaryBtnTint: Color = Color.White.copy(alpha = if (isDark) 0.14f else 0.52f)
     val secondaryBtnIconTint = if (isDark) Color.White else Color(0xFF0F172A)
 
-    var synopsisExpanded by remember(item.id) { mutableStateOf(false) }
+    val showEpisodeSynopsis = isSeries && settings.tabletShowEpisodeSynopsis
+    var synopsisExpanded by remember(item.id, showEpisodeSynopsis) { mutableStateOf(false) }
     // Resolve the season in the same composition as its episodes. A late season
     // change would discard the selected episode when opening a resume card.
     var chosenSeason by remember(item.id, initialSeasonNumber) { mutableStateOf<Int?>(null) }
@@ -577,6 +578,10 @@ fun MediaDetailScreen(
     val playbackTracks = remember(wideTracks, panelSubtitles, savedTracks, settings.preferredSubLang) {
         wideTracks.withDefaultSubtitle(panelSubtitles, savedTracks, settings.preferredSubLang)
     }
+    val episodeSynopsis = if (showEpisodeSynopsis) {
+        selectedEpisode?.overview?.takeIf { it.isNotBlank() } ?: selectedVersion?.item?.overview.orEmpty()
+    } else null
+    val synopsis = episodeSynopsis ?: item.overview
     val activeFilePath = selectedVersion?.filePath ?: selectedEpisode?.filePath ?: item.filePath
     val activeBitrateMbps = selectedVersion?.bitrateMbps ?: selectedEpisode?.bitrateMbps ?: item.bitrateMbps
 
@@ -831,6 +836,7 @@ fun MediaDetailScreen(
                         TabletDetailHero(
                             layout = wideLayout, screenHeight = screenHeightDp, background = pageBackground,
                             item = item, target = primaryPlayTarget,
+                            episodeSynopsis = episodeSynopsis,
                             playLabel = if (!canPlay && !isLoading) "暂无可播放剧集" else ctaLabel,
                             canPlay = canPlay, expanded = synopsisExpanded,
                             onToggleSynopsis = { synopsisExpanded = !synopsisExpanded },
@@ -1427,9 +1433,9 @@ fun MediaDetailScreen(
                                         }
                                     }
 
-                                    if (item.overview.isNotBlank()) {
+                                    if (showEpisodeSynopsis || synopsis.isNotBlank()) {
                                         Text(
-                                            text = item.overview,
+                                            text = synopsis.ifBlank { "暂无本集简介" },
                                             color = textPrimary.copy(alpha = 0.80f),
                                             fontSize = 13.sp,
                                             lineHeight = 20.sp,
@@ -1439,7 +1445,7 @@ fun MediaDetailScreen(
                                                 .widthIn(max = 760.dp)
                                                 .fillMaxWidth()
                                                 .animateContentSize()
-                                                .clickable { synopsisExpanded = !synopsisExpanded }
+                                                .clickable(enabled = synopsis.isNotBlank()) { synopsisExpanded = !synopsisExpanded }
                                                 .padding(top = 2.dp)
                                         )
                                     }
@@ -1815,14 +1821,14 @@ fun MediaDetailScreen(
                             }
                         }
 
-                        if (item.overview.isNotBlank()) {
+                        if (showEpisodeSynopsis || synopsis.isNotBlank()) {
                             val overviewAdaptive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = item.overview,
+                                    text = synopsis.ifBlank { "暂无本集简介" },
                                     color = textPrimary.copy(alpha = 0.80f),
                                     fontSize = 13.sp,
                                     lineHeight = 20.sp,
@@ -1834,7 +1840,7 @@ fun MediaDetailScreen(
                                         Modifier.fillMaxWidth()
                                     })
                                         .animateContentSize()
-                                        .clickable { synopsisExpanded = !synopsisExpanded }
+                                        .clickable(enabled = synopsis.isNotBlank()) { synopsisExpanded = !synopsisExpanded }
                                         .padding(horizontal = 22.dp, vertical = 10.dp)
                                 )
                             }
@@ -1864,6 +1870,7 @@ fun MediaDetailScreen(
                                     onEpisodeList = { onOpenEpisodeList(selectedSeasonIdx) }
                                 )
                                 val cardWidth = wideLayout.episodeWidth.dp
+                                val showSynopsis = !showEpisodeSynopsis
                                 if (episodes.isNotEmpty()) {
                                     LazyRow(
                                         state = episodesRowState,
@@ -1875,7 +1882,7 @@ fun MediaDetailScreen(
                                             SlimEpisodeCard(
                                                 episode = ep, fallbackBackdropUrl = fallbackSeriesBackdrop,
                                                 isSelected = current, textPrimary = textPrimary, textSecondary = textSecondary,
-                                                tabletWidth = cardWidth
+                                                tabletWidth = cardWidth, showSynopsis = showSynopsis
                                             ) {
                                                 if (current) playWide() else {
                                                     chosenEpisodeId = ep.id
@@ -1888,7 +1895,7 @@ fun MediaDetailScreen(
                                 } else if (isLoading) {
                                     // Reserve the single row without flashing a pulsing skeleton.
                                     val captionHeight = with(density) {
-                                        8.dp + 20.sp.toDp() + 2.dp + 19.sp.toDp() * 2
+                                        8.dp + 20.sp.toDp() + if (showSynopsis) 2.dp + 19.sp.toDp() * 2 else 0.dp
                                     }
                                     Spacer(Modifier.height(cardWidth * (9f / 16f) + captionHeight))
                                 }
@@ -2099,6 +2106,7 @@ fun MediaDetailScreen(
                                             isSelected = isEpSelected,
                                             textPrimary = textPrimary,
                                             textSecondary = textSecondary,
+                                            showSynopsis = !showEpisodeSynopsis,
                                             onClick = { bounds ->
                                                 if (isEpSelected) {
                                                     val epImageUrl = when {
@@ -2129,6 +2137,7 @@ fun MediaDetailScreen(
                                                     if (selectedVersion != null) onPlayVersion(selectedVersion, anchor) else onPlayItem(ep, anchor)
                                                 } else {
                                                     chosenEpisodeId = ep.id
+                                                    if (showEpisodeSynopsis) synopsisExpanded = false
                                                     scope.launch {
                                                         episodesRowState.animateScrollToItem(idx)
                                                     }
@@ -3589,6 +3598,7 @@ private fun SlimEpisodeCard(
     textPrimary: Color,
     textSecondary: Color,
     tabletWidth: Dp? = null,
+    showSynopsis: Boolean = true,
     onClick: (Rect?) -> Unit
 ) {
     val placement = remember { CardPlacement() }
@@ -3623,7 +3633,7 @@ private fun SlimEpisodeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (episode.overview.isNotBlank() || tabletWidth != null) {
+        if (showSynopsis && (episode.overview.isNotBlank() || tabletWidth != null)) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = episode.overview,
