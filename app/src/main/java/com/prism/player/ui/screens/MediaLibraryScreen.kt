@@ -505,7 +505,7 @@ fun MediaLibraryScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().then(if (effectiveShowHero) Modifier else pullLayer),
-                    contentPadding = PaddingValues(bottom = 136.dp)
+                    contentPadding = PaddingValues(bottom = if (homeAdaptive.useNavigationRail) 28.dp else 136.dp)
                 ) {
             // 1. 沉浸式羽化融合 Hero（支持竖版海报 / 横版背景图真区分，底部信息区轻柔叠加在海报羽化层上）
             if (effectiveShowHero) {

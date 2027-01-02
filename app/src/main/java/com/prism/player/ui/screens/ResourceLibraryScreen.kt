@@ -273,7 +273,7 @@ fun ResourceLibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (adaptive.useNavigationRail) 28.dp else 108.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Header

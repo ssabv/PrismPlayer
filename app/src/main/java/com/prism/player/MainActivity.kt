@@ -84,7 +84,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.kyant.backdrop.backdrops.layerBackdrop
+import com.prism.player.ui.components.glassSource
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.prism.player.core.player.DualEngineController
 import com.prism.player.core.player.EngineType
@@ -118,7 +118,8 @@ import com.prism.player.ui.components.PlayerTransitionPhase
 import com.prism.player.ui.components.PlayerTransitionState
 import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.PrismBottomDock
-import com.prism.player.ui.components.glassSource
+import com.prism.player.ui.components.PrismNavigationRail
+import com.prism.player.ui.components.PrismRailWidth
 import com.prism.player.ui.components.PrismTab
 import com.prism.player.ui.components.PushParent
 import com.prism.player.ui.theme.rememberPrismAdaptiveInfo
@@ -749,7 +750,7 @@ private fun PrismApp(
         }
     }
 
-    LaunchedEffect(selectedTab, settings.autoCollapseDockOnScroll) {
+    LaunchedEffect(selectedTab, settings.autoCollapseDockOnScroll, adaptiveInfo.useNavigationRail) {
         isDockCollapsed = false
         accumulatedScrollY = 0f
     }
@@ -1171,7 +1172,7 @@ private fun PrismApp(
                 com.prism.player.ui.theme.LocalGlobalAmbientPalette provides globalAmbientPalette,
                 LocalOverscrollFactory provides overscrollFactory
             ) {
-            // Base Layer: 4-tab shell + fluid draggable/collapsible Liquid Glass 4+1 Bottom Dock
+            // 主导航：平板使用侧栏，手机使用可收起的底栏。
             val shellSlide = remember { PushParent() }
             val episodeSlide = remember { PushParent() }
             val baseDetailRecession = remember { com.prism.player.ui.components.DetailRecessionState() }
@@ -1188,8 +1189,18 @@ private fun PrismApp(
                     }
                 )
             ) {
-            Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).nestedScroll(dockScrollConnection)) {
-            Box(modifier = Modifier.fillMaxSize().glassSource(backdrop)) {
+            val dockScroll = if (adaptiveInfo.useNavigationRail) Modifier else Modifier.nestedScroll(dockScrollConnection)
+            Box(modifier = Modifier.fillMaxSize().then(shellSlide.modifier).then(dockScroll)) {
+            // 单栏设置子页面与服务器独立编辑页隐藏主导航。
+            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen && !adaptiveInfo.useSplitPane) ||
+                (selectedTab == PrismTab.RESOURCES && resourceEditorOpen)
+            val showRail = !hideDock && adaptiveInfo.useNavigationRail
+            val tabLayout = when {
+                showRail -> Modifier.navigationBarsPadding().padding(start = PrismRailWidth)
+                !hideDock -> Modifier.glassSource(backdrop)
+                else -> Modifier
+            }
+            Box(modifier = Modifier.fillMaxSize().then(tabLayout)) {
                 val tabContent: @Composable (PrismTab) -> Unit = { tab ->
                 when (tab) {
                     PrismTab.LIBRARY -> MediaLibraryScreen(
@@ -1363,10 +1374,15 @@ private fun PrismApp(
                 }
             }
 
-            // 模块五：设置二级子页面（仅手机单栏模式）与服务器独立编辑页统一隐藏主导航栏
-            val hideDock = (selectedTab == PrismTab.SETTINGS && settingsSubPageOpen && !adaptiveInfo.useSplitPane) ||
-                (selectedTab == PrismTab.RESOURCES && resourceEditorOpen)
-            if (!hideDock) {
+            if (showRail) {
+                PrismNavigationRail(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectTab(it) },
+                    showSearchOrb = settings.showSearchOrb,
+                    onSearchClick = { showSearchDialog = true },
+                    modifier = Modifier.align(Alignment.CenterStart).navigationBarsPadding()
+                )
+            } else if (!hideDock) {
                 PrismBottomDock(
                     selectedTab = selectedTab,
                     onSelectTab = { selectTab(it) },

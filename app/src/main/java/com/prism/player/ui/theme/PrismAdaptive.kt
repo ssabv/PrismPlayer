@@ -39,6 +39,8 @@ data class PrismAdaptiveInfo(
     val isLandscape: Boolean get() = screenWidthDp > screenHeightDp
     val isTabletActive: Boolean get() = tabletModeEnabled && screenWidthDp >= 600
     val isExpanded: Boolean get() = tabletModeEnabled && widthClass == PrismWidthClass.EXPANDED
+    // 竖屏平板也保留侧栏。紧凑窗口和高度不足的分屏窗口沿用手机底栏。
+    val useNavigationRail: Boolean get() = isTabletActive && screenHeightDp >= 480
     private val fitsTwoColumns: Boolean get() = isTabletActive && screenWidthDp >= 760 && screenHeightDp >= 480
     val useSplitPane: Boolean get() = fitsTwoColumns && (isExpanded || isLandscape)
 

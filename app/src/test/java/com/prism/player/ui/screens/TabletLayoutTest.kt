@@ -28,6 +28,19 @@ class TabletLayoutTest {
         assertEquals(3, disabled.posterColumns())
     }
 
+    @Test fun tabletRailIsIndependentOfSplitPanesAndPhonesKeepTheDock() {
+        assertTrue(window(1280, 800).useNavigationRail)
+        assertTrue(window(800, 1280).useNavigationRail)
+        assertTrue(window(600, 900).useNavigationRail)
+        assertTrue(window(840, 480).useNavigationRail)
+        assertTrue(window(760, 480, mode = TabletMode.ON).useNavigationRail)
+        assertFalse(window(1280, 800, mode = TabletMode.OFF).useNavigationRail)
+        assertFalse(window(412, 900).useNavigationRail)
+        assertFalse(window(900, 412).useNavigationRail)
+        assertFalse(window(599, 900, smallest = 800).useNavigationRail)
+        assertFalse(window(960, 479, smallest = 800).useNavigationRail)
+    }
+
     @Test fun playerEpisodeCardsScaleWithWidthAndFitShortWindows() {
         assertEquals(156, window(520, 900, smallest = 800).playerEpisodeCardWidth)
         assertEquals(156, window(1280, 800, mode = TabletMode.OFF).playerEpisodeCardWidth)

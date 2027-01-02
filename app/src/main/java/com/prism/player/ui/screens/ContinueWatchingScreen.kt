@@ -829,7 +829,7 @@ fun ContinueWatchingScreen(
                 if (groupByServer && servers.isNotEmpty()) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 108.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (continueAdaptive.useNavigationRail) 28.dp else 108.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         servers.forEach { srv ->
@@ -970,7 +970,7 @@ fun ContinueWatchingScreen(
                     val localOnly = remember(recentItems) { recentItems.filter { it.source.serverId == null } }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 108.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (continueAdaptive.useNavigationRail) 28.dp else 108.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (multiServerLoading && loadingServerIds.isNotEmpty()) {
@@ -1119,7 +1119,7 @@ fun ContinueWatchingScreen(
                 androidx.compose.runtime.LaunchedEffect(section) { list.scrollToItem(0) }
             },
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = if (watchAdaptive.useNavigationRail) 28.dp else 108.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         if (section == 0) {

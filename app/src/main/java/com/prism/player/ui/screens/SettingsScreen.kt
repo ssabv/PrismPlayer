@@ -303,7 +303,7 @@ fun SettingsScreen(
         val directoryList: @Composable (Modifier, Boolean) -> Unit = { listMod, highlightSelected ->
             LazyColumn(
                 modifier = listMod.statusBarsPadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (highlightSelected) 28.dp else 112.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (adaptive.useNavigationRail) 28.dp else 112.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
@@ -612,6 +612,7 @@ private fun SettingsSubPage(
     var sourcesOpen by androidx.compose.runtime.saveable.rememberSaveable(category) { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = sourcesOpen) { sourcesOpen = false }
 
+    val hasBottomDock = !showBackButton && !rememberPrismAdaptiveInfo().useNavigationRail
     val subBgBackdrop = rememberLayerBackdrop()
     val subAmbientPalette = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current
         ?: if (isDark) com.prism.player.ui.theme.AmbientPalette.DefaultDark else com.prism.player.ui.theme.AmbientPalette.DefaultLight
@@ -659,7 +660,7 @@ private fun SettingsSubPage(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (hasBottomDock) 112.dp else 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (category) {

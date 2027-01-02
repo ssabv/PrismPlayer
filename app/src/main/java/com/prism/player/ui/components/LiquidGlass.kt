@@ -45,10 +45,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -109,6 +109,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -1469,7 +1474,7 @@ fun PrismBottomDock(
                             }
 
                             Row(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().selectableGroup(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 tabs.forEachIndexed { idx, tab ->
@@ -1492,13 +1497,21 @@ fun PrismBottomDock(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .fillMaxHeight(),
+                                            .fillMaxHeight()
+                                            .semantics(mergeDescendants = true) {
+                                                role = Role.Tab
+                                                selected = tab == selectedTab
+                                                onClick {
+                                                    currentOnSelectTab(tab)
+                                                    true
+                                                }
+                                            },
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
                                         Icon(
                                             imageVector = tab.icon,
-                                            contentDescription = tab.label,
+                                            contentDescription = null,
                                             tint = tint,
                                             modifier = Modifier
                                                 .size(23.dp)
@@ -2014,9 +2027,3 @@ fun PrismBatteryIcon(
         }
     }
 }
-
-/**
- * 平板与大屏左侧悬浮液态玻璃导航栏（Navigation Rail）：
- * 与手机端 PrismBottomDock 共用 PrismTab（首页、观看、媒体库、设置）与液态玻璃视觉语言，
- * 释放宽屏纵向空间，并保留全局搜索球入口。
- */
