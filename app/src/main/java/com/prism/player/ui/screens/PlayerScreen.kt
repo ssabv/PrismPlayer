@@ -341,7 +341,7 @@ private data class SkipUndoState(
  */
 private class PrismVideoContainer(
     context: Context,
-    assHandler: AssHandler,
+    private var assHandler: AssHandler,
     private val onAttachSurface: (Surface, Int, Int) -> Unit,
     private val onResizeSurface: (Int, Int) -> Unit,
     private val onDetachSurface: () -> Unit,
@@ -350,7 +350,7 @@ private class PrismVideoContainer(
 ) : FrameLayout(context) {
     val surfaceView: SurfaceView = SurfaceView(context)
     val textureView: TextureView = TextureView(context)
-    val assSubtitleView: AssSubtitleView = AssSubtitleView(context, assHandler)
+    private var assSubtitleView = AssSubtitleView(context, assHandler)
     private var lastReportedAssW: Int = 0
     private var lastReportedAssH: Int = 0
 
@@ -425,6 +425,18 @@ private class PrismVideoContainer(
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
         }
+    }
+
+    // 片源解析期间视频容器可能已经挂载，切换渲染方式只替换字幕层。
+    fun bindAssHandler(handler: AssHandler) {
+        if (assHandler === handler) return
+        val params = assSubtitleView.layoutParams
+        removeView(assSubtitleView)
+        assHandler = handler
+        assSubtitleView = AssSubtitleView(context, handler).apply { visibility = View.GONE }
+        addView(assSubtitleView, params)
+        lastReportedAssW = 0
+        lastReportedAssH = 0
     }
 
     private fun releaseOwnedTextureSurface() {
@@ -1353,6 +1365,7 @@ fun PlayerScreen(
         }
     }
 
+    val assHandler by controller.media3Engine.activeAssHandler.collectAsState()
     val hasActiveAssTrack by controller.media3Engine.hasActiveAssTrack.collectAsState()
     val useContainerAspect = activeEngineType == EngineType.MEDIA3 && !state.gpuScalesVideo
     val glassEnabled = com.prism.player.ui.components.LocalGlassOptions.current.enabled
@@ -1369,7 +1382,7 @@ fun PlayerScreen(
             factory = { ctx ->
                 PrismVideoContainer(
                     context = ctx,
-                    assHandler = controller.media3Engine.assHandler,
+                    assHandler = assHandler,
                     onAttachSurface = { surf, w, h -> controller.attachSurface(surf, w, h) },
                     onResizeSurface = { w, h -> controller.resizeSurface(w, h) },
                     onDetachSurface = { controller.detachSurface() },
@@ -1383,6 +1396,7 @@ fun PlayerScreen(
                 )
             },
             update = { container ->
+                container.bindAssHandler(assHandler)
                 container.updateAspect(
                     cropPillars = cropPillars,
                     useContainerAspect = useContainerAspect,

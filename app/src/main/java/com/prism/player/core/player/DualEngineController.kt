@@ -38,11 +38,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class DualEngineController {
+class DualEngineController(screenPixelCount: () -> Int) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val mpvEngine = MpvPlaybackEngine()
-    val media3Engine = Media3PlaybackEngine()
+    val media3Engine = Media3PlaybackEngine(screenPixelCount)
 
     private val _activeEngineType = MutableStateFlow(EngineType.MEDIA3)
     val activeEngineType: StateFlow<EngineType> = _activeEngineType.asStateFlow()
@@ -336,6 +336,8 @@ class DualEngineController {
     ) {
         val ctx = appContext ?: return
         this.initialTracks = initialTracks
+        // 整次播放（包括中途切核）使用打开片源时的字幕渲染方式。
+        media3Engine.sessionAssRenderMode = lastAppliedSettings.assRenderMode
         setSelection(if (autoFallbackToMpv) EnginePreference.AUTO
             else if (engineType == EngineType.MPV) EnginePreference.MPV else EnginePreference.MEDIA3)
         trackTransfer = null
