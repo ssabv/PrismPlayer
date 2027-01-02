@@ -1809,7 +1809,7 @@ fun MediaDetailScreen(
                                 }
                             }
                         } else if (seasons.isNotEmpty() || episodes.isNotEmpty()) {
-                            val curSeasonName = seasons.getOrNull(selectedSeasonIdx)?.name ?: "第 1 季"
+                            val curSeasonName = seasons.seasonLabel(selectedSeasonIdx, selectedEpisode?.seasonNumber ?: initialSeasonNumber)
                             Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                 Row(
                                     modifier = Modifier
@@ -1876,7 +1876,7 @@ fun MediaDetailScreen(
                                                     horizontalArrangement = Arrangement.SpaceBetween
                                                 ) {
                                                     Text(
-                                                        text = s.name,
+                                                        text = seasons.seasonLabel(idx),
                                                         color = textPrimary,
                                                         fontSize = 13.sp,
                                                         fontWeight = if (idx == selectedSeasonIdx) FontWeight.SemiBold else FontWeight.Normal

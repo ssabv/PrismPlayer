@@ -617,7 +617,7 @@ fun EpisodeListScreen(
 
                             // 季数切换微玻璃胶囊
                             Box {
-                                val curSeasonName = seasons.getOrNull(selectedSeasonIdx)?.name ?: "第 1 季"
+                                val curSeasonName = seasons.seasonLabel(selectedSeasonIdx, episodes.firstOrNull()?.seasonNumber)
                                 val pillLabel = if (unwatchedCount in 1 until episodes.size) {
                                     "$curSeasonName · 未看 $unwatchedCount 集"
                                 } else {
@@ -1203,7 +1203,7 @@ fun EpisodeListScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = s.name,
+                                    text = seasons.seasonLabel(idx),
                                     color = if (isSel) accentCol else menuText,
                                     fontSize = 13.5.sp,
                                     fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
