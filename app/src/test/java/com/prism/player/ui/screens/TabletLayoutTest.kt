@@ -28,6 +28,16 @@ class TabletLayoutTest {
         assertEquals(3, disabled.posterColumns())
     }
 
+    @Test fun playerEpisodeCardsScaleWithWidthAndFitShortWindows() {
+        assertEquals(156, window(520, 900, smallest = 800).playerEpisodeCardWidth)
+        assertEquals(156, window(1280, 800, mode = TabletMode.OFF).playerEpisodeCardWidth)
+        assertEquals(244, window(600, 800).playerEpisodeCardWidth)
+        assertEquals(256, window(1024, 768).playerEpisodeCardWidth)
+        assertEquals(296, window(1280, 800).playerEpisodeCardWidth)
+        val short = window(960, 300, mode = TabletMode.ON)
+        assertTrue(short.playerEpisodeCardWidth * 9 / 16 + 180 <= short.screenHeightDp)
+    }
+
     @Test fun episodeListAndLibraryKeepTheirColumnBreakpoints() {
         val narrow = window(520, 900, smallest = 800)
         assertFalse(narrow.isTabletActive)

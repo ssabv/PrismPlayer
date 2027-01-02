@@ -3781,8 +3781,7 @@ fun PlayerScreen(
             }
         }
 
-        // 底部右下就近展开 iOS 磨砂浮窗（资源 / 选集 / 音轨 / 字幕 / 倍速）
-        // 底部上拉横向 16:9 缩略图选集条（参考 CapyPlayer 底部抬升交互）
+        // 手机和平板共用底部横滑选集条，独立于右下角浮窗。
         AnimatedVisibility(
             visible = menuPage == PlayerMenuPage.EPISODES && !isInPipMode,
             enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) { it } + fadeIn(tween(200)),
@@ -3793,9 +3792,22 @@ fun PlayerScreen(
                 .zIndex(4f)
         ) {
             val playEpFn = onPlayEpisode
+            val window = com.prism.player.ui.theme.rememberPrismAdaptiveInfo()
+            val tablet = window.isTabletActive
+            val cardWidth = window.playerEpisodeCardWidth.dp
+            val inset = 24.dp
+            val shape = RoundedCornerShape(if (tablet) 15.dp else 10.dp)
             val epRowState = androidx.compose.foundation.lazy.rememberLazyListState(
                 initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)
             )
+            val centerOffset = with(LocalDensity.current) {
+                ((window.screenWidthDp.dp - cardWidth) / 2 - inset).roundToPx().coerceAtLeast(0)
+            }
+            LaunchedEffect(tablet, currentPlaylistIdx, centerOffset) {
+                if (tablet && currentPlaylistIdx >= 0) {
+                    epRowState.requestScrollToItem(currentPlaylistIdx, -centerOffset)
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3812,125 +3824,36 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = inset),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = "选集 · 共 ${playlist.size} 集",
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = if (tablet) 18.sp else 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(if (tablet) 40.dp else 28.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable { menuPage = null },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Close, "关闭选集", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Close, "关闭选集", tint = Color.White, modifier = Modifier.size(if (tablet) 22.dp else 16.dp))
                     }
                 }
-                val isTabletEpGrid = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().isTabletActive
-                if (isTabletEpGrid) {
-                    val epGridCols = if (LocalConfiguration.current.screenWidthDp >= 840) 4 else 3
-                    val epGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState(
-                        initialFirstVisibleItemIndex = currentPlaylistIdx.coerceAtLeast(0)
-                    )
-                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(epGridCols),
-                        state = epGridState,
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 270.dp)
-                    ) {
-                        items(playlist.size, key = { playlist[it].id }) { idx ->
-                            val ep = playlist[idx]
-                            val isCur = ep.id == state.currentSource?.mediaItemId
-                            val covers = remember(ep) {
-                                listOf(ep.primaryUrl, ep.episodeBackdrop, ep.seasonPoster, ep.seriesPoster, ep.backdropUrl)
-                                    .filter { it.isNotBlank() }.distinct()
-                            }
-                            var coverIndex by remember(covers) { mutableIntStateOf(0) }
-                            val thumbUrl = covers.getOrNull(coverIndex)
-                            val epNum = ep.episodeNumber ?: (idx + 1)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        playEpFn?.invoke(ep)
-                                        menuPage = null
-                                    },
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1A1F2B))
-                                        .border(
-                                            width = if (isCur) 1.8.dp else 0.7.dp,
-                                            color = if (isCur) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                ) {
-                                    if (!thumbUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = thumbUrl,
-                                            contentDescription = ep.name,
-                                            contentScale = ContentScale.Crop,
-                                            onError = { if (coverIndex < covers.lastIndex) coverIndex++ },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(6.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isCur) Color(0xFF2563EB) else Color.Black.copy(alpha = 0.62f))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isCur) "正在播放 · 第${epNum}集" else "第${epNum}集",
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    if (ep.progress > 0f && !ep.isPlayed) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .fillMaxWidth(ep.progress.coerceIn(0f, 1f))
-                                                .height(2.5.dp)
-                                                .background(Color(0xFF60A5FA))
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = ep.name.ifBlank { "第 $epNum 集" },
-                                    color = if (isCur) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.90f),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else LazyRow(
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     state = epRowState,
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(horizontal = inset),
+                    horizontalArrangement = Arrangement.spacedBy(if (tablet) 16.dp else 12.dp)
                 ) {
                     items(playlist.size, key = { playlist[it].id }) { idx ->
                         val ep = playlist[idx]
-                        val isCur = ep.id == state.currentSource?.mediaItemId
+                        val isCur = idx == currentPlaylistIdx
                         val covers = remember(ep) {
                             listOf(ep.primaryUrl, ep.episodeBackdrop, ep.seasonPoster, ep.seriesPoster, ep.backdropUrl)
                                 .filter { it.isNotBlank() }.distinct()
@@ -3940,7 +3863,7 @@ fun PlayerScreen(
                         val epNum = ep.episodeNumber ?: (idx + 1)
                         Column(
                             modifier = Modifier
-                                .width(156.dp)
+                                .width(cardWidth)
                                 .clickable {
                                     playEpFn?.invoke(ep)
                                     menuPage = null
@@ -3950,19 +3873,19 @@ fun PlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(88.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .aspectRatio(16f / 9f)
+                                    .clip(shape)
                                     .background(Color(0xFF1A1E28))
                                     .border(
                                         width = if (isCur) 2.dp else 0.7.dp,
                                         color = if (isCur) Color.White else Color.White.copy(alpha = 0.18f),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = shape
                                     )
                             ) {
                                 Text(
                                     text = "E$epNum",
                                     color = Color.White.copy(alpha = 0.55f),
-                                    fontSize = 20.sp,
+                                    fontSize = if (tablet) 28.sp else 20.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
@@ -3981,12 +3904,15 @@ fun PlayerScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
-                                            .padding(6.dp)
+                                            .padding(if (tablet) 10.dp else 6.dp)
                                             .clip(CircleShape)
                                             .background(Color.White)
-                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            .padding(
+                                                horizontal = if (tablet) 10.dp else 6.dp,
+                                                vertical = if (tablet) 4.dp else 1.5.dp
+                                            )
                                     ) {
-                                        Text("播放中", color = Color(0xFF0E0E10), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                        Text("播放中", color = Color(0xFF0E0E10), fontSize = if (tablet) 12.sp else 9.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 if (ep.progress > 0.02f) {
@@ -4009,15 +3935,15 @@ fun PlayerScreen(
                             Text(
                                 text = "第 $epNum 集",
                                 color = if (isCur) Color.White else Color.White.copy(alpha = 0.92f),
-                                fontSize = 12.sp,
+                                fontSize = if (tablet) 16.sp else 12.sp,
                                 fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1
                             )
                             if (ep.name.isNotBlank()) {
                                 Text(
                                     text = ep.name,
-                                    color = Color.White.copy(alpha = 0.62f),
-                                    fontSize = 10.5.sp,
+                                    color = Color.White.copy(alpha = if (tablet) 0.82f else 0.62f),
+                                    fontSize = if (tablet) 14.sp else 10.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

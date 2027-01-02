@@ -43,6 +43,15 @@ data class PrismAdaptiveInfo(
     val useSplitPane: Boolean get() = fitsTwoColumns && (isExpanded || isLandscape)
 
     val episodeListColumns: Int get() = if (isTabletActive) 2 else 1
+    /** Width in dp for the player's single row of 16:9 episode previews. */
+    val playerEpisodeCardWidth: Int
+        get() {
+            if (!isTabletActive) return 156
+            // Leave room for the header, captions and system bars in a short split window.
+            val heightLimit = ((screenHeightDp - 180) * 16 / 9).coerceAtLeast(156)
+            return (screenWidthDp / 4).coerceIn(244, 296).coerceAtMost(heightLimit)
+        }
+
     /** Both poster grids have 16dp outer margins and 10dp gutters. */
     fun posterColumns(preferred: Int = 3): Int {
         val base = preferred.coerceIn(2, 4)
