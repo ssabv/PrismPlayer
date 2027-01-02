@@ -156,7 +156,7 @@ internal fun EpisodeThumbnailBox(
     ) {
         if (activeModel.isNotBlank()) {
             AsyncImage(
-                model = activeModel,
+                model = detailImageRequest(activeModel),
                 contentDescription = episode.name,
                 contentScale = ContentScale.Crop,
                 onError = {

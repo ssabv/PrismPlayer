@@ -170,9 +170,9 @@ enum class SettingsCategory(
     val color: Color,
     val keywords: String
 ) {
-    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸 平板 预测返回"),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸 平板 宽屏 详情 预测返回"),
     MEDIA_BADGES("媒体徽章", Icons.Rounded.Style, Color(0xFFA855F7), "徽章 杜比视界 HDR 4K Atmos 远程 JSON GitHub 预览"),
-    HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 点按 播放 详情 域名 豆瓣 TMDB"),
+    HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 点按 播放 详情 平板 艺术图 域名 豆瓣 TMDB"),
     PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 方向"),
     PLAYBACK_KERNEL("内核与解码", Icons.Rounded.Settings, Color(0xFF526581), "内核 libmpv ExoPlayer 解码 hwdec DV HDR HDR10 基础层 回退 P7 P8 杜比映射 色调映射 超分 Anime4K 补帧 插帧 降混 立体声 缓冲 定位 跳转 精确 续播 ISO HUD"),
     SUBTITLE_AUDIO("字幕与音轨", Icons.Rounded.Subtitles, Color(0xFF06B6D4), "字幕 音轨 语言 记忆 字号 ASS"),
@@ -677,6 +677,9 @@ private fun SettingsSubPage(
                             ) { mode ->
                                 onUpdateSettings { it.copy(tabletMode = mode) }
                             }
+                            SettingSwitchRow("平板宽屏详情", "平板宽屏下显示全幅背景、播放选项和横滑选集。关闭后使用原详情页", settings.tabletWideDetail) { enabled ->
+                                onUpdateSettings { it.copy(tabletWideDetail = enabled) }
+                            }
                             SettingSwitchRow("预测返回", "侧滑时预览上一页。关闭后，松手确认才返回上一页", settings.enablePredictiveBack) { enabled ->
                                 onUpdateSettings { it.copy(enablePredictiveBack = enabled) }
                             }
@@ -1072,6 +1075,9 @@ private fun SettingsSubPage(
                             }
                             SettingSwitchRow("演职人员", "演职人员头像横滑行", settings.showDetailCast) { v ->
                                 onUpdateSettings { it.copy(showDetailCast = v) }
+                            }
+                            SettingSwitchRow("艺术图", "在详情页显示艺术图横滑栏", settings.showDetailArtworks) { enabled ->
+                                onUpdateSettings { it.copy(showDetailArtworks = enabled) }
                             }
                             SettingSwitchRow("类似作品", "推荐相关影片", settings.showDetailSimilar) { v ->
                                 onUpdateSettings { it.copy(showDetailSimilar = v) }

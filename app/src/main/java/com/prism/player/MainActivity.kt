@@ -841,6 +841,7 @@ private fun PrismApp(
             sourceBounds = origin,
             enableDouban = settings.showDoubanRating,
             tmdbApiKey = settings.tmdbApiKey,
+            showArtworks = settings.showDetailArtworks,
             enableAggregation = settings.showServerAggregation,
             mdbListApiKey = settings.mdbListApiKey
         )
@@ -1544,6 +1545,9 @@ private fun PrismApp(
                     // The foreground controls keep the same material during and after the slide.
                     androidx.compose.runtime.CompositionLocalProvider(LocalGlassOptions provides glass) {
                     MediaDetailScreen(
+                        useWideDetail = settings.tabletWideDetail && adaptiveInfo.useSplitPane,
+                        trackPrefs = trackPrefs,
+                        playbackActive = isPlayerOrTransitionActive,
                         item = entry.item,
                         activeServer = servers.firstOrNull { it.id == entry.item.serverId } ?: activeServer,
                         settings = settings,
@@ -1556,7 +1560,7 @@ private fun PrismApp(
                         aggregatedSources = entry.aggregatedSources,
                         loadedVersions = entry.versionOptions,
                         versionEpisodeId = entry.versionEpisodeId,
-                        loadEpisodeVersions = { ep -> serverStore.loadEpisodeVersions(entry.entryId, ep) },
+                        loadEpisodeVersions = { ep -> serverStore.loadEpisodeVersions(entry.entryId, ep, settings.showServerAggregation) },
                         isAggregatingVersions = entry.isAggregatingVersions,
                         versionStatus = entry.versionStatus,
                         isLoading = entry.isLoading,
@@ -1571,6 +1575,7 @@ private fun PrismApp(
                                 entryId = entry.entryId,
                                 enableDouban = settings.showDoubanRating,
                                 tmdbApiKey = settings.tmdbApiKey,
+                                showArtworks = settings.showDetailArtworks,
                                 enableAggregation = settings.showServerAggregation,
                                 mdbListApiKey = settings.mdbListApiKey
                             )
@@ -1640,6 +1645,12 @@ private fun PrismApp(
                             resolvedTarget?.let { launchPlaybackFromDetail(it, null, null, anchor) }
                         },
                         onPlayVersion = playVersionFromDetail,
+                        onPlayWide = { target, version, tracks ->
+                            if (!inPlayerScreen && activeFlight == null) {
+                                activePlayerVersionId = version?.id
+                                playServerItem(version?.item ?: target, version?.server, version?.mediaSourceId, tracks)
+                            }
+                        },
                         onPlayAggregated = playAggregated,
                         onEnqueueDownload = enqueueDownloadItem,
                         onOpenDownloads = { showDownloadsScreen = true },

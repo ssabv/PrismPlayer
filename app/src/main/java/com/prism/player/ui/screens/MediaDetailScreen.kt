@@ -1,6 +1,12 @@
 package com.prism.player.ui.screens
 
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.unit.Dp
+import com.prism.player.ui.components.CardPlacement
+import com.prism.player.ui.components.rememberCardImageRequest
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -24,14 +30,11 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +47,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -84,10 +88,9 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.Checkbox
-import androidx.compose.runtime.collectAsState
 import com.prism.player.core.download.DownloadStatus
 import com.prism.player.core.download.PrismDownloadManager
-import com.prism.player.core.player.DownloadStorageLogic
+import com.prism.player.core.player.InitialTracks
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -122,7 +125,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -139,6 +142,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,6 +182,7 @@ import com.prism.player.ui.components.liquidSwellTap
 import com.prism.player.ui.components.prismGlassRimBrush
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
+import com.prism.player.ui.theme.HeroFeatherSpec
 import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.components.captionTarget
 import com.prism.player.ui.theme.LocalVisualStyle
@@ -194,9 +199,82 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 
+@Composable
+internal fun DetailLogoOrTitle(
+    item: MediaItem,
+    logoModifier: Modifier,
+    titleStyle: TextStyle,
+    logoAlignment: Alignment = Alignment.Center
+) {
+    val logo = item.logoUrl
+    var failed by remember(item.id, logo, item.logoTag) { mutableStateOf(false) }
+    if (!logo.isNullOrBlank() && !failed) {
+        AsyncImage(
+            model = rememberCardImageRequest(LocalContext.current, logo, item.id, "logo", item.logoTag, "w720"),
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            alignment = logoAlignment,
+            modifier = logoModifier,
+            onError = { failed = true }
+        )
+    } else if (item.name.isNotBlank()) {
+        Text(
+            text = item.name,
+            style = titleStyle,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 两种布局只对头图本身做一次羽化，文字和按钮不参与遮罩。 */
+@Composable
+internal fun BoxScope.DetailHeroArtwork(
+    background: Color,
+    showImage: () -> Boolean = { true },
+    content: @Composable BoxScope.() -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    Box(
+        modifier = Modifier.matchParentSize()
+            .clipToBounds()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val mask = HeroFeatherSpec.detailBottomMaskBrush(startY = 0f, endY = size.height)
+                val clearY = kotlin.math.floor(size.height * 0.999f)
+                onDrawWithContent {
+                    if (showImage()) {
+                        drawContent()
+                        drawRect(
+                            brush = mask,
+                            topLeft = Offset(-2f, -2f),
+                            size = Size(size.width + 4f, size.height + 4f),
+                            blendMode = BlendMode.DstIn
+                        )
+                        drawRect(
+                            color = Color.Transparent,
+                            topLeft = Offset(-2f, clearY),
+                            size = Size(size.width + 4f, size.height - clearY + 4f),
+                            blendMode = BlendMode.Clear
+                        )
+                    }
+                }
+            },
+        content = content
+    )
+    Box(
+        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(HeroFeatherSpec.TOP_SCRIM_HEIGHT)
+            .background(remember(isDark, background) { HeroFeatherSpec.topScrimBrush(isDark, background) })
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MediaDetailScreen(
+    useWideDetail: Boolean,
+    trackPrefs: com.prism.player.core.settings.SeriesTrackPrefs,
+    playbackActive: Boolean,
     item: MediaItem,
     settings: PrismSettings,
     seasons: List<MediaSeason>,
@@ -226,6 +304,7 @@ fun MediaDetailScreen(
     onPlayItem: (MediaItem, PlaybackSourceAnchor?) -> Unit,
     onPlayVersion: (MediaVersionOption, PlaybackSourceAnchor?) -> Unit,
     onPlayAggregated: (AggregatedServerSource) -> Unit,
+    onPlayWide: (MediaItem, MediaVersionOption?, InitialTracks) -> Unit,
     onEnqueueDownload: ((MediaItem, MediaServerConfig?, String?) -> Unit)? = null,
     onOpenDownloads: (() -> Unit)? = null,
     onOpenSimilar: (MediaItem, PosterOriginBounds?) -> Unit,
@@ -256,24 +335,35 @@ fun MediaDetailScreen(
     val screenWidthDp = detailConfig.screenWidthDp
     val screenHeightDp = detailConfig.screenHeightDp
     val isTabletLandscape = screenWidthDp >= 600 && screenWidthDp > screenHeightDp
+    val wideLayout = remember(useWideDetail, screenWidthDp) {
+        if (useWideDetail) TabletDetailLayout(screenWidthDp) else null
+    }
+    val tabletActive = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().isTabletActive
+    val posterWidth = remember(wideLayout, tabletActive, screenWidthDp) {
+        if (tabletActive) (wideLayout ?: TabletDetailLayout(screenWidthDp)).posterWidth.dp else 108.dp
+    }
+    val sectionMargin = wideLayout?.margin?.dp ?: 22.dp
     val rawCoverHeight = when {
         isTabletLandscape -> (screenHeightDp * 0.48f).dp.coerceIn(270.dp, 370.dp)
-        captionMotion != null -> com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
+        captionMotion != null -> HeroFeatherSpec.carouselHeight(screenHeightDp, wide = !initialHeroTopAligned)
         else -> (screenHeightDp * 0.55f).dp.coerceIn(405.dp, 510.dp)
     }
     // Let the feather continue behind the rating row without pushing the controls down.
     val ratingOverlap = if (settings.showRatingsBar) 44.dp else 24.dp
     val coverHeight = with(density) { rawCoverHeight.toPx().roundToInt().toDp() }
 
-    val inheritedAmbient = com.prism.player.ui.theme.LocalGlobalAmbientPalette.current
-    val ambient = rememberPosterAmbient(
-        imageUrl = item.backdropUrl.ifBlank { item.primaryUrl },
-        enabled = settings.enablePosterDiffusion,
-        isDark = isDark,
-        initialTunedPalette = if (initialHeroPainter != null) inheritedAmbient else null
-    )
-    val ambientPalette = if (settings.enablePosterDiffusion || isDark) ambient else AmbientPalette.DefaultLight
-    val ambientCanvas = ambientPalette.ambientCanvas
+    // 深色主题及宽屏布局的头图与页面使用同一底色。
+    val ambientPalette = when {
+        isDark || useWideDetail -> null
+        !settings.enablePosterDiffusion -> AmbientPalette.DefaultLight
+        else -> rememberPosterAmbient(
+            imageUrl = item.backdropUrl.ifBlank { item.primaryUrl },
+            enabled = settings.enablePosterDiffusion,
+            isDark = isDark,
+            initialTunedPalette = if (initialHeroPainter != null) com.prism.player.ui.theme.LocalGlobalAmbientPalette.current else null
+        )
+    }
+    val pageBackground = ambientPalette?.ambientCanvas ?: MaterialTheme.colorScheme.background
     val fallbackSeriesBackdrop = item.heroBackdropUrl.ifBlank { item.backdropUrl }.ifBlank { item.primaryUrl }
     val activeBadgePack = remember(settings.activeBadgePackId, BadgePackManager.revision.intValue) {
         BadgePackManager.getPackById(context, settings.activeBadgePackId)
@@ -293,21 +383,22 @@ fun MediaDetailScreen(
     val secondaryBtnIconTint = if (isDark) Color.White else Color(0xFF0F172A)
 
     var synopsisExpanded by remember(item.id) { mutableStateOf(false) }
-    var selectedSeasonIdx by remember(item.id) { mutableIntStateOf(0) }
-    var appliedInitialSeason by remember(item.id, initialSeasonNumber) { mutableStateOf(false) }
-    var appliedInitialEpisode by remember(item.id, initialEpisodeId) { mutableStateOf(false) }
-    LaunchedEffect(seasons, initialSeasonNumber) {
-        if (!appliedInitialSeason && initialSeasonNumber != null && seasons.isNotEmpty()) {
-            val matchIdx = seasons.indexOfFirst { it.indexNumber == initialSeasonNumber }
-            if (matchIdx >= 0) selectedSeasonIdx = matchIdx
-            appliedInitialSeason = true
-        }
+    // Resolve the season in the same composition as its episodes. A late season
+    // change would discard the selected episode when opening a resume card.
+    var chosenSeason by remember(item.id, initialSeasonNumber) { mutableStateOf<Int?>(null) }
+    val selectedSeasonIdx = chosenSeason ?: remember(seasons, initialSeasonNumber) {
+        seasons.indexOfFirst { it.indexNumber == initialSeasonNumber }.coerceAtLeast(0)
     }
     var showSeasonMenu by remember(item.id) { mutableStateOf(false) }
     var showMoreMenu by remember(item.id) { mutableStateOf(false) }
     var showBatchDownloadSheet by remember(item.id) { mutableStateOf(false) }
-    val downloadTasks by PrismDownloadManager.tasks.collectAsState()
-    var selectedEpisode by remember(item.id, selectedSeasonIdx) { mutableStateOf<MediaItem?>(null) }
+    var chosenEpisodeId by remember(item.id, selectedSeasonIdx) { mutableStateOf<String?>(initialEpisodeId) }
+    val selectedEpisode = remember(episodes, chosenEpisodeId, isSeries) {
+        if (!isSeries) null else episodes.firstOrNull { it.id == chosenEpisodeId }
+            ?: episodes.firstOrNull { !it.isPlayed && it.resumeMs > 0L && it.progress < 0.92f }
+            ?: episodes.firstOrNull { !it.isPlayed }
+            ?: episodes.firstOrNull()
+    }
     var fullscreenArtwork by remember { mutableStateOf<String?>(null) }
     var showScheduleSheet by remember(item.id) { mutableStateOf(false) }
     var scheduleRefreshTick by remember(item.id) { mutableIntStateOf(0) }
@@ -367,15 +458,22 @@ fun MediaDetailScreen(
             status = item.seriesStatus,
             hasFutureEpisode = seriesSchedule?.nextEpisode != null
         )
+    val listState = rememberLazyListState()
     val episodesRowState = rememberLazyListState()
 
     val episodeId = selectedEpisode?.id
-    LaunchedEffect(episodeId, settings.showServerAggregation, episodes) {
+    val loadVersions = settings.showServerAggregation || useWideDetail
+    LaunchedEffect(episodeId, loadVersions, settings.showServerAggregation, episodes) {
         val ep = selectedEpisode ?: return@LaunchedEffect
-        if (isSeries && settings.showServerAggregation && episodes.any { it.id == ep.id }) loadEpisodeVersions(ep)
+        if (loadVersions) loadEpisodeVersions(ep)
     }
-    val versionOptions = if (!isSeries || (settings.showServerAggregation && episodeId != null &&
-        versionEpisodeId == episodeId && episodes.any { it.id == episodeId })) loadedVersions else emptyList()
+    val versionOptions = when {
+        !isSeries -> loadedVersions
+        !loadVersions || selectedEpisode == null -> emptyList()
+        versionEpisodeId == episodeId -> loadedVersions
+        useWideDetail -> selectedEpisode.mediaVersions
+        else -> emptyList()
+    }
     var manualVersionId by remember(item.id, episodeId) { mutableStateOf<String?>(null) }
     val effectiveSortPrefs = remember(settings.versionSortPrefs, settings.sourceSelectStrategy, settings.preferredServerId) {
         settings.versionSortPrefs.ifEmpty {
@@ -402,6 +500,11 @@ fun MediaDetailScreen(
     val recommendedVersionId = if (hasActiveSortPrefs) ranked.firstOrNull()?.id else null
     val selectedVersion = ranked.firstOrNull { it.id == manualVersionId } ?: ranked.firstOrNull()
     suspend fun scrollEpisodeToCenter(idx: Int) {
+        if (wideLayout != null) {
+            val offset = with(density) { wideLayout.episodeCenterOffset.dp.roundToPx() }
+            episodesRowState.requestScrollToItem(idx, -offset)
+            return
+        }
         if (idx <= 0) {
             episodesRowState.scrollToItem(0)
             return
@@ -419,43 +522,19 @@ fun MediaDetailScreen(
         }
     }
 
-    var autoCenteredSeasonKey by remember(item.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(episodes) {
-        if (isSeries && episodes.isNotEmpty()) {
-            val seasonKey = "$selectedSeasonIdx:${episodes.firstOrNull()?.id}:${episodes.size}"
-            val initIdx = if (!appliedInitialEpisode && !initialEpisodeId.isNullOrBlank()) {
-                episodes.indexOfFirst { it.id == initialEpisodeId }
-            } else -1
-            if (initIdx >= 0) {
-                selectedEpisode = episodes[initIdx]
-                appliedInitialEpisode = true
-                autoCenteredSeasonKey = seasonKey
-                scrollEpisodeToCenter(initIdx)
-            } else {
-                val latestSelected = selectedEpisode?.let { sel -> episodes.firstOrNull { it.id == sel.id } }
-                val targetEp = latestSelected
-                    ?: episodes.firstOrNull { !it.isPlayed && it.resumeMs > 0L && it.progress < 0.92f }
-                    ?: episodes.firstOrNull { !it.isPlayed }
-                    ?: episodes.first()
-                selectedEpisode = targetEp
-                if (autoCenteredSeasonKey != seasonKey) {
-                    autoCenteredSeasonKey = seasonKey
-                    val hasHistory = episodes.any { it.isPlayed || it.resumeMs > 0L }
-                    val targetIdx = episodes.indexOfFirst { it.id == targetEp.id }
-                    if (hasHistory && targetIdx > 0) {
-                        scrollEpisodeToCenter(targetIdx)
-                    } else if (targetIdx == 0) {
-                        episodesRowState.scrollToItem(0)
-                    }
-                }
-            }
+    // Pin the initial choice once. Progress updates should neither move the row
+    // under the user's finger nor switch episodes after returning from playback.
+    LaunchedEffect(selectedSeasonIdx, episodes.firstOrNull()?.id, episodes.size) {
+        if (selectedEpisode != null) {
+            chosenEpisodeId = selectedEpisode.id
+            scrollEpisodeToCenter(episodes.indexOfFirst { it.id == selectedEpisode.id })
         }
     }
 
     LaunchedEffect(episodePick, episodes, selectedSeasonIdx) {
         val pick = episodePick ?: return@LaunchedEffect
         if (selectedSeasonIdx != pick.second) {
-            selectedSeasonIdx = pick.second
+            chosenSeason = pick.second
             return@LaunchedEffect
         }
         if (pick.third == null) {
@@ -464,7 +543,8 @@ fun MediaDetailScreen(
         }
         val index = episodes.indexOfFirst { it.id == pick.third }
         if (index >= 0) {
-            selectedEpisode = episodes[index]
+            chosenEpisodeId = episodes[index].id
+            synopsisExpanded = false
             scrollEpisodeToCenter(index)
             consumePick()
         }
@@ -473,6 +553,30 @@ fun MediaDetailScreen(
     val activeStreams = selectedVersion?.streamDetails?.ifEmpty { selectedEpisode?.streamDetails.orEmpty() }?.ifEmpty { item.streamDetails }
         ?: selectedEpisode?.streamDetails?.ifEmpty { item.streamDetails }
         ?: item.streamDetails
+    val panelStreams = when {
+        !useWideDetail -> emptyList()
+        selectedVersion != null -> selectedVersion.streamDetails.ifEmpty {
+            selectedVersion.item.streamDetails.takeIf { selectedVersion.item.techSpecs?.mediaSourceId == selectedVersion.mediaSourceId }.orEmpty()
+        }
+        isSeries -> selectedEpisode?.streamDetails.orEmpty()
+        else -> item.streamDetails
+    }
+    val primaryPlayTarget = selectedEpisode ?: item
+    val trackItem = selectedVersion?.item ?: primaryPlayTarget
+    val savedKey = trackItem.seriesId?.takeIf { it.isNotBlank() } ?: trackItem.id
+    // The detail page stays composed underneath playback. Reload the saved choice on return.
+    val savedTracks = remember(savedKey, useWideDetail, settings.rememberSeriesTracks, playbackActive) {
+        if (useWideDetail && settings.rememberSeriesTracks) trackPrefs.get(savedKey) else null
+    }
+    val panelSubtitles = remember(panelStreams, settings.enableEmbeddedSubtitles, settings.enableExternalSubtitles) {
+        panelStreams.availableSubtitles(settings.enableEmbeddedSubtitles, settings.enableExternalSubtitles)
+    }
+    var wideTracks by remember(item.id, episodeId, selectedVersion?.id, panelStreams, panelSubtitles) {
+        mutableStateOf(InitialTracks())
+    }
+    val playbackTracks = remember(wideTracks, panelSubtitles, savedTracks, settings.preferredSubLang) {
+        wideTracks.withDefaultSubtitle(panelSubtitles, savedTracks, settings.preferredSubLang)
+    }
     val activeFilePath = selectedVersion?.filePath ?: selectedEpisode?.filePath ?: item.filePath
     val activeBitrateMbps = selectedVersion?.bitrateMbps ?: selectedEpisode?.bitrateMbps ?: item.bitrateMbps
 
@@ -598,11 +702,12 @@ fun MediaDetailScreen(
             },
             dismiss = { versionSheet = false }, choose = { manualVersionId = it.id; versionSheet = false })
     }
-    val primaryPlayTarget: MediaItem = remember(item, episodes, selectedEpisode) {
-        if (isSeries) selectedEpisode ?: episodes.firstOrNull() ?: item else item
+    val playWide = { onPlayWide(primaryPlayTarget, selectedVersion, playbackTracks) }
+    val rawPlayButtonLoading = when {
+        useWideDetail -> false
+        isSeries -> episodes.isEmpty()
+        else -> isLoading && versionOptions.isEmpty() && activeSpecs == null
     }
-
-    val rawPlayButtonLoading = if (isSeries) episodes.isEmpty() else isLoading && versionOptions.isEmpty() && activeSpecs == null
     var showPlayLoadingSpinner by remember(item.id, isSeries) { mutableStateOf(false) }
     LaunchedEffect(rawPlayButtonLoading, isTransitionSettled) {
         if (rawPlayButtonLoading && isTransitionSettled) {
@@ -656,9 +761,22 @@ fun MediaDetailScreen(
         }
     }
 
-    val listState = rememberLazyListState()
-    val scrolledPastHero by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 420 }
+    val toolbarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+    val toolbarPx = with(density) { toolbarHeight.roundToPx() }
+    val scrolledPastHero by remember(listState, useWideDetail, toolbarPx) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) true
+            else if (!useWideDetail) listState.firstVisibleItemScrollOffset > 420
+            else listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.offset + it.size <= toolbarPx * 2 } == true
+        }
+    }
+    val castTitleTop = toolbarPx - with(density) { sectionTopPadding.roundToPx() }
+    val pinCastTitle by remember(listState, useWideDetail, toolbarPx, castTitleTop) {
+        derivedStateOf {
+            useWideDetail && listState.layoutInfo.visibleItemsInfo.any {
+                it.key == "detail-cast" && it.offset < castTitleTop && it.offset + it.size > toolbarPx
+            }
+        }
     }
     val topMaskAlpha by animateFloatAsState(
         targetValue = if (scrolledPastHero) 1f else 0f,
@@ -692,7 +810,11 @@ fun MediaDetailScreen(
         ) {
             // 列表内玻璃只采样同级背景，避免回读包含自身的页面图层。
             Box(modifier = Modifier.fillMaxSize().layerBackdrop(detailBgBackdrop)) {
-                AmbientDiffusionBackground(palette = ambientPalette, isDark = isDark)
+                if (ambientPalette == null) {
+                    Box(Modifier.fillMaxSize().background(pageBackground))
+                } else {
+                    AmbientDiffusionBackground(palette = ambientPalette, isDark = isDark)
+                }
             }
 
             LazyColumn(
@@ -703,7 +825,42 @@ fun MediaDetailScreen(
                 contentPadding = PaddingValues(bottom = 44.dp)
             ) {
                 // 1. 头部海报与简介
-                item {
+                if (wideLayout != null) {
+                    item(key = "wide-hero") {
+                        val canPlay = !primaryPlayTarget.isMissingEpisode && (!isSeries || selectedEpisode != null)
+                        TabletDetailHero(
+                            layout = wideLayout, screenHeight = screenHeightDp, background = pageBackground,
+                            item = item, target = primaryPlayTarget,
+                            playLabel = if (!canPlay && !isLoading) "暂无可播放剧集" else ctaLabel,
+                            canPlay = canPlay, expanded = synopsisExpanded,
+                            onToggleSynopsis = { synopsisExpanded = !synopsisExpanded },
+                            onPlay = playWide, onFavorite = { onToggleFavorite(item) },
+                            onPlayed = { onTogglePlayed(primaryPlayTarget) },
+                            onMore = { showMoreMenu = true },
+                            rating = if (settings.showRatingsBar) {
+                                item.rating ?: ratings?.tmdbScore ?: ratings?.imdbScore
+                                    ?: ratings?.doubanScore?.takeIf { settings.showDoubanRating }
+                            } else null,
+                            panel = {
+                                TabletPlaybackPanel(
+                                    savedTracks = savedTracks,
+                                    audioPreference = settings.preferredAudioLang,
+                                    subtitles = panelSubtitles,
+                                    subtitleIndex = playbackTracks.subtitle?.position ?: -1,
+                                    subtitlesEnabled = settings.enableEmbeddedSubtitles || settings.enableExternalSubtitles,
+                                    width = wideLayout.panelWidth.dp, versions = ranked, version = selectedVersion,
+                                    fallbackServer = activeServer?.displayName.orEmpty(), fallbackFile = activeFilePath,
+                                    streams = panelStreams, tracks = wideTracks, loading = isLoading || isAggregatingVersions,
+                                    onVersion = { manualVersionId = it.id },
+                                    onTracks = {
+                                        manualVersionId = selectedVersion?.id
+                                        wideTracks = it
+                                    }
+                                )
+                            }
+                        )
+                    }
+                } else item {
                     val isTabletDetail = com.prism.player.ui.theme.rememberPrismAdaptiveInfo().useSplitPane
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
@@ -739,34 +896,13 @@ fun MediaDetailScreen(
                                 }
                             }
                             val heroScrollFrac = (heroScrollOffset / coverHeightPx).coerceIn(0f, 1f)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clipToBounds()
-                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        // Only one masked copy may paint the feather during a shared flight.
-                                        if (initialHeroPainter != null && heroAtRest &&
-                                            (captionMotion?.progress?.invoke() ?: 1f) < com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP
-                                        ) return@drawWithContent
-                                        drawContent()
-                                        drawRect(
-                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.detailBottomMaskBrush(
-                                                startY = 0f,
-                                                endY = size.height
-                                            ),
-                                            topLeft = Offset(-2f, -2f),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
-                                            blendMode = BlendMode.DstIn
-                                        )
-                                        val clearY = kotlin.math.floor(size.height * 0.999f)
-                                        drawRect(
-                                            color = Color.Transparent,
-                                            topLeft = Offset(-2f, clearY),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
-                                            blendMode = BlendMode.Clear
-                                        )
-                                    }
+                            DetailHeroArtwork(
+                                background = pageBackground,
+                                // 飞行层接管头图时只绘制一份蒙版。
+                                showImage = {
+                                    initialHeroPainter == null || !heroAtRest ||
+                                        (captionMotion?.progress?.invoke() ?: 1f) >= com.prism.player.core.player.HeroTransitionMath.FLIGHT_END_HP
+                                }
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -800,17 +936,6 @@ fun MediaDetailScreen(
                                     val heroReady = heroPainter.state is coil.compose.AsyncImagePainter.State.Success
                                     val heroFailed = heroPainter.state is coil.compose.AsyncImagePainter.State.Error
                                     val hasInitialHero = initialHeroPainter != null
-                                    val heroLoading = !heroReady && !heroFailed && !hasInitialHero
-                                    val heroRevealAlpha by animateFloatAsState(
-                                        targetValue = if (heroReady || hasInitialHero) 1f else 0f,
-                                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-                                        label = "detailHeroRevealAlpha"
-                                    )
-                                    val heroRevealScale by animateFloatAsState(
-                                        targetValue = if (heroReady || hasInitialHero) 1f else 1.035f,
-                                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-                                        label = "detailHeroRevealScale"
-                                    )
                                     val allowHdUpgrade = hasInitialHero && !initialHeroTopAligned && heroReady
                                     val hdCrossfadeAlpha by animateFloatAsState(
                                         targetValue = if (allowHdUpgrade && isTransitionSettled) 1f else 0f,
@@ -857,39 +982,12 @@ fun MediaDetailScreen(
                                                 )
                                             }
                                         } else {
-                                            if (heroLoading || heroRevealAlpha < 0.99f) {
-                                                // 冷缓存加载大图期间先用首页已缓存的海报铺底 + 柔和波光，彻底杜绝闪白
-                                                if (item.primaryUrl.isNotBlank()) {
-                                                    AsyncImage(
-                                                        model = ImageCacheHelper.buildCachedImageRequest(
-                                                            context, item.primaryUrl, item.id, "primary", item.primaryTag, "w600"
-                                                        ),
-                                                        contentDescription = null,
-                                                        contentScale = ContentScale.Crop,
-                                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .graphicsLayer { alpha = ((1f - heroRevealAlpha) * 0.92f).coerceIn(0f, 1f) }
-                                                    )
-                                                }
-                                                DetailCoverWaveShimmer(
-                                                    isDark = isDark,
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .graphicsLayer { alpha = ((1f - heroRevealAlpha) * 0.55f).coerceIn(0f, 1f) }
-                                                )
-                                            }
+                                            // Coil keeps the cached poster until the backdrop is ready.
                                             androidx.compose.foundation.Image(
                                                 painter = heroPainter,
                                                 contentDescription = item.name,
                                                 contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer {
-                                                        alpha = heroRevealAlpha
-                                                        scaleX = heroRevealScale
-                                                        scaleY = heroRevealScale
-                                                    }
+                                                modifier = Modifier.fillMaxSize()
                                             )
                                         }
                                     } else if (item.primaryUrl.isNotBlank()) {
@@ -931,14 +1029,6 @@ fun MediaDetailScreen(
                                 }
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(com.prism.player.ui.theme.HeroFeatherSpec.TOP_SCRIM_HEIGHT)
-                                    .align(Alignment.TopCenter)
-                                    .background(com.prism.player.ui.theme.HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
-                            )
-
                             if (!isTabletDetail) {
                             Column(
                                 modifier = Modifier
@@ -948,26 +1038,13 @@ fun MediaDetailScreen(
                                     .captionTarget(captionMotion, captionMotion?.captions?.title),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (!item.logoUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = ImageCacheHelper.buildCachedImageRequest(
-                                            context, item.logoUrl, item.id, "logo", item.logoTag, "w720"
-                                        ),
-                                        contentDescription = item.name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxWidth(0.96f).height(96.dp)
+                                DetailLogoOrTitle(
+                                    item = item,
+                                    logoModifier = Modifier.fillMaxWidth(0.96f).height(96.dp),
+                                    titleStyle = LocalTextStyle.current.copy(
+                                        color = textPrimary, fontSize = 26.sp, textAlign = TextAlign.Center
                                     )
-                                } else {
-                                    Text(
-                                        text = item.name,
-                                        color = textPrimary,
-                                        fontSize = 26.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                )
                             }
                             }
                         }
@@ -1062,28 +1139,12 @@ fun MediaDetailScreen(
                                             .captionTarget(captionMotion, captionMotion?.captions?.title),
                                         contentAlignment = Alignment.CenterStart
                                     ) {
-                                        if (!item.logoUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = ImageCacheHelper.buildCachedImageRequest(
-                                                    context, item.logoUrl, item.id, "logo", item.logoTag, "w720"
-                                                ),
-                                                contentDescription = item.name,
-                                                contentScale = ContentScale.Fit,
-                                                alignment = Alignment.CenterStart,
-                                                modifier = Modifier
-                                                    .widthIn(max = 400.dp)
-                                                    .height(82.dp)
-                                            )
-                                        } else {
-                                            Text(
-                                                text = item.name,
-                                                color = textPrimary,
-                                                fontSize = 30.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        DetailLogoOrTitle(
+                                            item = item,
+                                            logoModifier = Modifier.widthIn(max = 400.dp).height(82.dp),
+                                            titleStyle = LocalTextStyle.current.copy(color = textPrimary, fontSize = 30.sp),
+                                            logoAlignment = Alignment.CenterStart
+                                        )
                                     }
 
                                     if (settings.showRatingsBar) {
@@ -1782,34 +1843,59 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // 2. 剧集（若为剧集）：左「第 1 季 ∨」，右「选集 N >」弹出底板
+                // 2. 剧集与季选择器
                 if (isSeries) {
-                    item {
-                        if (isLoading && episodes.isEmpty()) {
-                            val pulse by rememberInfiniteTransition(label = "epSkel").animateFloat(
-                                initialValue = 0.35f,
-                                targetValue = 0.72f,
-                                animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-                                label = "epSkelAlpha"
-                            )
-                            val skelColor = if (isDark) Color.White.copy(alpha = 0.10f * pulse) else Color.Black.copy(alpha = 0.07f * pulse)
-                            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                                Box(modifier = Modifier.padding(horizontal = 22.dp).width(96.dp).height(18.dp).clip(RoundedCornerShape(6.dp)).background(skelColor))
-                                Spacer(modifier = Modifier.height(12.dp))
-                                LazyRow(contentPadding = PaddingValues(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(3) {
-                                        Column(modifier = Modifier.width(220.dp)) {
-                                            Box(modifier = Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(15.dp)).background(skelColor))
-                                            Spacer(modifier = Modifier.height(7.dp))
-                                            Box(modifier = Modifier.fillMaxWidth(0.68f).height(13.dp).clip(RoundedCornerShape(5.dp)).background(skelColor))
-                                            Spacer(modifier = Modifier.height(5.dp))
-                                            Box(modifier = Modifier.fillMaxWidth(0.92f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(skelColor))
+                    item(key = "detail-episodes") {
+                        val currentSeasonLabel = seasons.seasonLabel(
+                            selectedSeasonIdx, selectedEpisode?.seasonNumber ?: initialSeasonNumber
+                        )
+                        if (wideLayout != null) {
+                            Column {
+                                TabletEpisodeHeader(
+                                    layout = wideLayout, seasons = seasons, selectedSeason = selectedSeasonIdx,
+                                    currentSeasonLabel = currentSeasonLabel,
+                                    episodeCount = episodes.size, loading = isLoading,
+                                    onSeason = { index ->
+                                        chosenSeason = index
+                                        synopsisExpanded = false
+                                        onSelectSeason(seasons[index])
+                                    },
+                                    onSchedule = if (isSeriesEnded) null else ({ showScheduleSheet = true }),
+                                    onEpisodeList = { onOpenEpisodeList(selectedSeasonIdx) }
+                                )
+                                val cardWidth = wideLayout.episodeWidth.dp
+                                if (episodes.isNotEmpty()) {
+                                    LazyRow(
+                                        state = episodesRowState,
+                                        contentPadding = PaddingValues(horizontal = sectionMargin),
+                                        horizontalArrangement = Arrangement.spacedBy(wideLayout.gap.dp)
+                                    ) {
+                                        itemsIndexed(episodes, key = { _, ep -> ep.id }) { index, ep ->
+                                            val current = episodeId == ep.id
+                                            SlimEpisodeCard(
+                                                episode = ep, fallbackBackdropUrl = fallbackSeriesBackdrop,
+                                                isSelected = current, textPrimary = textPrimary, textSecondary = textSecondary,
+                                                tabletWidth = cardWidth
+                                            ) {
+                                                if (current) playWide() else {
+                                                    chosenEpisodeId = ep.id
+                                                    synopsisExpanded = false
+                                                    scope.launch { scrollEpisodeToCenter(index) }
+                                                }
+                                            }
                                         }
                                     }
+                                } else if (isLoading) {
+                                    // Reserve the single row without flashing a pulsing skeleton.
+                                    val captionHeight = with(density) {
+                                        8.dp + 20.sp.toDp() + 2.dp + 19.sp.toDp() * 2
+                                    }
+                                    Spacer(Modifier.height(cardWidth * (9f / 16f) + captionHeight))
                                 }
                             }
+                        } else if (isLoading && episodes.isEmpty()) {
+                            Spacer(Modifier.height(244.dp))
                         } else if (seasons.isNotEmpty() || episodes.isNotEmpty()) {
-                            val curSeasonName = seasons.seasonLabel(selectedSeasonIdx, selectedEpisode?.seasonNumber ?: initialSeasonNumber)
                             Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                 Row(
                                     modifier = Modifier
@@ -1833,7 +1919,7 @@ fun MediaDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = curSeasonName,
+                                                text = currentSeasonLabel,
                                                 color = textPrimary,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold
@@ -1866,8 +1952,8 @@ fun MediaDetailScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .liquidMenuRow {
-                                                            selectedSeasonIdx = idx
-                                                            selectedEpisode = null
+                                                            chosenSeason = idx
+                                                            synopsisExpanded = false
                                                             showSeasonMenu = false
                                                             onSelectSeason(s)
                                                         }
@@ -2042,7 +2128,7 @@ fun MediaDetailScreen(
                                                     }
                                                     if (selectedVersion != null) onPlayVersion(selectedVersion, anchor) else onPlayItem(ep, anchor)
                                                 } else {
-                                                    selectedEpisode = ep
+                                                    chosenEpisodeId = ep.id
                                                     scope.launch {
                                                         episodesRowState.animateScrollToItem(idx)
                                                     }
@@ -2056,8 +2142,10 @@ fun MediaDetailScreen(
                     }
                 }
 
-                if (settings.showServerAggregation && (versionOptions.isNotEmpty() || versionStatus.isNotEmpty() || isAggregatingVersions)) {
-                    item {
+                val pendingResources = useWideDetail && (isLoading || (isSeries && episodes.isNotEmpty() &&
+                    (episodeId == null || versionEpisodeId != episodeId)))
+                if (settings.showServerAggregation && (pendingResources || versionOptions.isNotEmpty() || versionStatus.isNotEmpty() || isAggregatingVersions)) {
+                    item(key = "playback-resources") {
                         val serverGroups = remember(ranked) {
                             val grouped = LinkedHashMap<String, MutableList<MediaVersionOption>>()
                             ranked.forEach { v ->
@@ -2073,18 +2161,21 @@ fun MediaDetailScreen(
                         var userCollapsedMulti by remember(item.id, selectedEpisode?.id) { mutableStateOf(false) }
                         val activeMultiServerId = when {
                             expandedServerId != null && serverGroups.any { it.first == expandedServerId && it.second.size > 1 } -> expandedServerId
-                            !userCollapsedMulti -> defaultMultiServerId
+                            !userCollapsedMulti && !useWideDetail -> defaultMultiServerId
                             else -> null
                         }
                         val activeMultiGroup = remember(serverGroups, activeMultiServerId) {
                             activeMultiServerId?.let { sid -> serverGroups.firstOrNull { it.first == sid }?.second }.orEmpty()
                         }
 
-                        Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            Modifier.heightIn(min = if (useWideDetail) 144.dp else 0.dp).padding(vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp),
+                                    .padding(horizontal = wideLayout?.margin?.dp ?: 20.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -2095,11 +2186,11 @@ fun MediaDetailScreen(
                                     Text(
                                         if (isSeries && selectedEpisode?.episodeNumber != null) "第${selectedEpisode?.episodeNumber}集 · 播放资源" else "播放资源",
                                         color = textPrimary,
-                                        fontSize = 17.sp,
+                                        fontSize = if (useWideDetail) 20.sp else 17.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     AnimatedVisibility(
-                                        visible = isAggregatingVersions,
+                                        visible = !useWideDetail && isAggregatingVersions,
                                         enter = fadeIn(tween(150)),
                                         exit = fadeOut(tween(150))
                                     ) {
@@ -2108,85 +2199,6 @@ fun MediaDetailScreen(
                                             strokeWidth = 1.8.dp,
                                             color = textSecondary
                                         )
-                                    }
-                                }
-                                val dlTargetForCap = if (isSeries) selectedEpisode ?: item else item
-                                val dlAllowedByServer = (selectedVersion?.item?.canDownload ?: dlTargetForCap.canDownload ?: item.canDownload) != false
-                                val existingDlTask = remember(downloadTasks, dlTargetForCap.id, selectedVersion?.id) {
-                                    downloadTasks.firstOrNull { it.mediaItemId == dlTargetForCap.id }
-                                }
-                                if (onEnqueueDownload != null && (dlAllowedByServer || existingDlTask != null)) {
-                                    val dlTarget = dlTargetForCap
-                                    val dlTask = existingDlTask
-                                    val dlPct = if (dlTask != null && dlTask.totalBytes > 0L) {
-                                        (DownloadStorageLogic.computeProgressFraction(dlTask.downloadedBytes, dlTask.totalBytes) * 100f).toInt()
-                                    } else 0
-                                    val dlLabel = when (dlTask?.status) {
-                                        DownloadStatus.COMPLETED -> "已离线"
-                                        DownloadStatus.DOWNLOADING -> "${dlPct}%"
-                                        DownloadStatus.QUEUED -> "队列中"
-                                        DownloadStatus.PAUSED -> "已暂停"
-                                        else -> "下载"
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(end = 6.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (dlTask?.status == DownloadStatus.COMPLETED) Color(0xFF10B981).copy(alpha = 0.16f)
-                                                    else textPrimary.copy(alpha = 0.08f)
-                                                )
-                                                .clickable {
-                                                    if (dlTask?.status == DownloadStatus.COMPLETED || dlTask?.status == DownloadStatus.DOWNLOADING) {
-                                                        onOpenDownloads?.invoke()
-                                                    } else {
-                                                        val targetItem = selectedVersion?.item ?: dlTarget
-                                                        val targetServer = selectedVersion?.server ?: activeServer
-                                                        onEnqueueDownload(targetItem, targetServer, selectedVersion?.mediaSourceId)
-                                                    }
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = when (dlTask?.status) {
-                                                    DownloadStatus.COMPLETED -> Icons.Rounded.DownloadDone
-                                                    DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> Icons.Rounded.Downloading
-                                                    else -> Icons.Rounded.Download
-                                                },
-                                                contentDescription = dlLabel,
-                                                tint = if (dlTask?.status == DownloadStatus.COMPLETED) Color(0xFF10B981)
-                                                    else if (dlTask?.status == DownloadStatus.DOWNLOADING) Color(0xFF22C55E)
-                                                    else textPrimary.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(13.5.dp)
-                                            )
-                                            Text(
-                                                dlLabel,
-                                                color = if (dlTask?.status == DownloadStatus.COMPLETED) Color(0xFF10B981)
-                                                    else if (dlTask?.status == DownloadStatus.DOWNLOADING) Color(0xFF22C55E)
-                                                    else textPrimary.copy(alpha = 0.85f),
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                        if (isSeries && episodes.any { !it.isMissingEpisode }) {
-                                            Text(
-                                                "选集",
-                                                color = textPrimary.copy(alpha = 0.78f),
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(textPrimary.copy(alpha = 0.08f))
-                                                    .clickable { showBatchDownloadSheet = true }
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
                                     }
                                 }
                                 if (versionOptions.isNotEmpty()) {
@@ -2211,7 +2223,7 @@ fun MediaDetailScreen(
                                 }
                                 LazyRow(
                                     state = serverGroupListState,
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
+                                    contentPadding = PaddingValues(horizontal = wideLayout?.margin?.dp ?: 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     items(serverGroups, key = { it.first }) { (serverId, groupVersions) ->
@@ -2225,7 +2237,7 @@ fun MediaDetailScreen(
                                             badgePack = activeBadgePack,
                                             stackCount = if (isMulti) groupVersions.size else null,
                                             isExpanded = isExpanded,
-                                            modifier = Modifier.width(152.dp)
+                                            modifier = Modifier.width(wideLayout?.posterWidth?.dp ?: 152.dp)
                                         ) {
                                             if (!isMulti) {
                                                 manualVersionId = shown.id
@@ -2248,12 +2260,12 @@ fun MediaDetailScreen(
                                         }
                                     }
                                 }
-                            } else if (isAggregatingVersions) {
+                            } else if (isAggregatingVersions && !useWideDetail) {
                                 Text(
                                     text = "正在聚合可用播放源…",
                                     color = textSecondary.copy(alpha = 0.8f),
                                     fontSize = 12.5.sp,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = wideLayout?.margin?.dp ?: 20.dp, vertical = 6.dp)
                                 )
                             }
 
@@ -2300,10 +2312,10 @@ fun MediaDetailScreen(
                                         color = textSecondary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 20.dp)
+                                        modifier = Modifier.padding(horizontal = wideLayout?.margin?.dp ?: 20.dp)
                                     )
                                     LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 20.dp),
+                                        contentPadding = PaddingValues(horizontal = wideLayout?.margin?.dp ?: 20.dp),
                                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         itemsIndexed(activeMultiGroup, key = { _, v -> v.id }) { idx, v ->
@@ -2426,14 +2438,17 @@ fun MediaDetailScreen(
                 }
 
                 // 4. 演员与主创
-                if (isTransitionSettled && settings.showDetailCast && (item.studios.isNotEmpty() || item.people.isNotEmpty())) {
-                    item {
-                        SlimSection(title = "演员与主创") {
-                            if (item.studios.isNotEmpty()) {
+                if (settings.showDetailCast && (item.studios.isNotEmpty() || item.people.isNotEmpty())) {
+                    item(key = "detail-cast") {
+                        SlimSection(
+                            title = if (useWideDetail) "演职人员" else "演员与主创",
+                            layout = wideLayout, titleInToolbar = pinCastTitle
+                        ) {
+                            if (item.studios.isNotEmpty() && (!useWideDetail || item.people.isEmpty())) {
                                 Row(
                                     modifier = Modifier
                                         .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 22.dp, vertical = 4.dp),
+                                        .padding(horizontal = sectionMargin, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     item.studios.forEach { st ->
@@ -2450,27 +2465,29 @@ fun MediaDetailScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
                             if (item.people.isNotEmpty()) {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 22.dp),
+                                if (wideLayout != null) TabletCastRow(item.people, wideLayout) else LazyRow(
+                                    contentPadding = PaddingValues(horizontal = sectionMargin),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     items(item.people) { person ->
+                                        val shape = RoundedCornerShape(12.dp)
                                         Column(
-                                            modifier = Modifier.width(72.dp),
+                                            modifier = Modifier.width(if (tabletActive) 128.dp else 92.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(68.dp)
-                                                    .clip(CircleShape)
+                                                    .fillMaxWidth().aspectRatio(2f / 3f)
+                                                    .clip(shape)
                                                     .background(surface.copy(alpha = 0.9f))
-                                                    .border(0.75.dp, if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f), CircleShape),
+                                                    .border(0.75.dp, if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f), shape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 if (!person.imageUrl.isNullOrBlank()) {
                                                     AsyncImage(
-                                                        model = person.imageUrl,
+                                                        model = detailImageRequest(person.imageUrl),
                                                         contentDescription = person.name,
+                                                        alignment = Alignment.TopCenter,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize()
                                                     )
@@ -2492,11 +2509,11 @@ fun MediaDetailScreen(
                 }
 
                 // 5. 分类标签
-                if (isTransitionSettled && settings.showDetailGenres && item.genres.isNotEmpty()) {
-                    item {
-                        SlimSection(title = "分类标签") {
+                if (settings.showDetailGenres && item.genres.isNotEmpty()) {
+                    item(key = "detail-genres") {
+                        SlimSection(title = "分类标签", layout = wideLayout) {
                             FlowRow(
-                                modifier = Modifier.padding(horizontal = 22.dp),
+                                modifier = Modifier.padding(horizontal = sectionMargin),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2518,16 +2535,16 @@ fun MediaDetailScreen(
                 }
 
                 // 6. 艺术图
-                if (isTransitionSettled && settings.showDetailArtworks && artworks.isNotEmpty()) {
-                    item {
-                        SlimSection(title = "艺术图") {
+                if (settings.showDetailArtworks && artworks.isNotEmpty()) {
+                    item(key = "detail-artworks") {
+                        SlimSection(title = "艺术图", layout = wideLayout) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 22.dp),
+                                contentPadding = PaddingValues(horizontal = sectionMargin),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(artworks) { url ->
                                     AsyncImage(
-                                        model = url,
+                                        model = detailImageRequest(url),
                                         contentDescription = "艺术图",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -2544,20 +2561,19 @@ fun MediaDetailScreen(
                 }
 
                 // 7. 类似作品（15dp 圆角 + 精确回传 PosterOriginBounds）
-                // 不再等转场 settle 才组合：进详情的第一帧就开始下发海报请求，转场结束前后即可见（加载更快）
                 if (settings.showDetailSimilar && similarItems.isNotEmpty()) {
-                    item {
-                        SlimSection(title = "类似作品") {
+                    item(key = "detail-similar") {
+                        SlimSection(title = "类似作品", layout = wideLayout) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 22.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(horizontal = sectionMargin),
+                                horizontalArrangement = Arrangement.spacedBy(wideLayout?.gap?.dp ?: 10.dp)
                             ) {
                                 items(similarItems, key = { it.id }) { sim ->
-                                    var simRect by remember { mutableStateOf<Rect?>(null) }
+                                    val simPlacement = remember { CardPlacement() }
                                     val simInteraction = remember { MutableInteractionSource() }
                                     Column(
                                         modifier = Modifier
-                                            .width(108.dp)
+                                            .width(posterWidth)
                                             // 与首页海报同款果冻按压：按下横向略鼓、纵向压扁 5%，松手 Bouncy 回弹
                                             .fluidGlassPress(
                                                 interactionSource = simInteraction,
@@ -2568,7 +2584,7 @@ fun MediaDetailScreen(
                                                 interactionSource = simInteraction,
                                                 indication = null
                                             ) {
-                                                val origin = simRect?.let {
+                                                val origin = simPlacement.bounds()?.let {
                                                     PosterOriginBounds.fromRect(
                                                         rect = it,
                                                         cornerRadiusDp = 15f,
@@ -2583,14 +2599,14 @@ fun MediaDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(2f / 3f)
-                                                .onGloballyPositioned { simRect = it.boundsInWindow() }
+                                                .then(simPlacement.modifier)
                                                 .clip(RoundedCornerShape(15.dp))
                                                 .background(surface.copy(alpha = 0.7f))
                                         ) {
                                             val simHasPrimary = sim.primaryUrl.isNotBlank()
                                             AsyncImage(
                                                 // 走统一图片缓存（与首页海报同键 id_primary_tag_w360）：命中内存/磁盘缓存，不再裸 URL 直连
-                                                model = ImageCacheHelper.buildCachedImageRequest(
+                                                model = rememberCardImageRequest(
                                                     context = context,
                                                     url = if (simHasPrimary) sim.primaryUrl else sim.backdropUrl.ifBlank { sim.primaryUrl },
                                                     itemId = sim.id,
@@ -2609,8 +2625,8 @@ fun MediaDetailScreen(
                                                             .align(Alignment.TopStart)
                                                             .padding(6.dp)
                                                             .clip(CircleShape)
-                                                            .background(Color(0xFF0A0D16).copy(alpha = 0.62f))
-                                                            .border(0.5.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                                            .background(surface.copy(alpha = 0.88f))
+                                                            .border(0.5.dp, textPrimary.copy(alpha = 0.15f), CircleShape)
                                                             .padding(horizontal = 5.5.dp, vertical = 2.5.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(2.5.dp)
@@ -2618,12 +2634,12 @@ fun MediaDetailScreen(
                                                         Icon(
                                                             imageVector = Icons.Rounded.Star,
                                                             contentDescription = null,
-                                                            tint = Color(0xFFFFD466),
+                                                            tint = if (isDark) Color(0xFFFFCF59) else Color(0xFF995500),
                                                             modifier = Modifier.size(10.dp)
                                                         )
                                                         Text(
                                                             text = String.format(Locale.US, "%.1f", r),
-                                                            color = Color.White,
+                                                            color = textPrimary,
                                                             fontSize = 10.sp,
                                                             lineHeight = 11.sp,
                                                             fontWeight = FontWeight.SemiBold
@@ -2642,11 +2658,11 @@ fun MediaDetailScreen(
                 }
 
                 // 8. 外部链接（IMDb / TMDB / 豆瓣 / TVDB 等）
-                if (isTransitionSettled && settings.showDetailExternalLinks && mergedLinks.isNotEmpty()) {
-                    item {
-                        SlimSection(title = "外部链接") {
+                if (settings.showDetailExternalLinks && mergedLinks.isNotEmpty()) {
+                    item(key = "detail-links") {
+                        SlimSection(title = "外部链接", layout = wideLayout) {
                             FlowRow(
-                                modifier = Modifier.padding(horizontal = 22.dp),
+                                modifier = Modifier.padding(horizontal = sectionMargin),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2673,22 +2689,22 @@ fun MediaDetailScreen(
                 }
 
                 // 9. 最底部：媒体信息（横向滑动轨道卡片：视频 / 多音轨 / 字幕 + 底部文件元数据）
-                if (isTransitionSettled && settings.showDetailFileInfo && (activeStreams.isNotEmpty() || !activeFilePath.isNullOrBlank() || activeSpecs != null)) {
-                    item {
+                if (settings.showDetailFileInfo && (activeStreams.isNotEmpty() || !activeFilePath.isNullOrBlank() || activeSpecs != null)) {
+                    item(key = "detail-file-info") {
                         val videoStreams = activeStreams.filter { it.type.equals("Video", true) }
                         val audioStreams = activeStreams.filter { it.type.equals("Audio", true) }
                         val subStreams = activeStreams.filter { it.type.equals("Subtitle", true) }
-                        val cardBg = if (isDark) Color.White.copy(alpha = 0.075f) else Color.White.copy(alpha = 0.44f)
+                        val cardBg = (if (isDark) MaterialTheme.colorScheme.surfaceVariant else surface).copy(alpha = 0.86f)
                         val activeDurationMs = (selectedEpisode?.durationMs?.takeIf { it > 0L } ?: item.durationMs)
                         val activeDateCreated = (selectedEpisode?.dateCreated?.takeIf { !it.isNullOrBlank() } ?: item.dateCreated)
 
-                        SlimSection(title = "媒体信息") {
+                        SlimSection(title = "媒体信息", layout = wideLayout) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 22.dp),
+                                    contentPadding = PaddingValues(horizontal = sectionMargin),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     // 视频轨卡片（若无细流则基于 activeSpecs 兜底一张）
@@ -2817,7 +2833,7 @@ fun MediaDetailScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 22.dp)
+                                            .padding(horizontal = sectionMargin)
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(cardBg)
                                             .border(0.6.dp, glassRimBrush, RoundedCornerShape(16.dp))
@@ -2826,7 +2842,7 @@ fun MediaDetailScreen(
                                     ) {
                                         activeFilePath?.takeIf { it.isNotBlank() }?.let { pathStr ->
                                             Text(
-                                                text = pathStr,
+                                                text = if (useWideDetail) keepEpisodeNumberTogether(versionFileName(pathStr, "")) else pathStr,
                                                 color = textSecondary.copy(alpha = 0.92f),
                                                 fontSize = 11.sp,
                                                 lineHeight = 16.sp,
@@ -2865,44 +2881,61 @@ fun MediaDetailScreen(
             }
         }
 
-        // 顶部柔和渐隐遮罩（滚动越过 Hero 后淡显，保证状态栏可读且不把玻璃钮染白）
-        Box(
+        // On a tablet the whole status bar and both buttons need an opaque backing
+        // before a section title can reach them, including on a fast fling.
+        if (useWideDetail) {
+            val edge = 36.dp
+            val edgeEnd = with(density) { (toolbarHeight + edge).toPx() }
+            val toolbarScrim = remember(pageBackground, toolbarPx, edgeEnd) {
+                HeroFeatherSpec.softFade(pageBackground, 1f, 0f, toolbarPx.toFloat(), edgeEnd)
+            }
+            Box(Modifier.fillMaxWidth().height(toolbarHeight + edge).graphicsLayer {
+                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                alpha = when {
+                    first == null -> 0f
+                    first.index > 0 -> 1f
+                    else -> ((toolbarPx * 2f - first.offset - first.size) / (toolbarPx * 0.8f)).coerceIn(0f, 1f)
+                }
+            }.background(toolbarScrim))
+        } else Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(90.dp)
+                .height(112.dp)
                 .align(Alignment.TopCenter)
                 .graphicsLayer { alpha = topMaskAlpha }
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to ambientCanvas.copy(alpha = 0.56f),
-                        0.60f to ambientCanvas.copy(alpha = 0.24f),
-                        1.00f to Color.Transparent
-                    )
-                )
+                .background(remember(pageBackground) { HeroFeatherSpec.softFade(pageBackground, 0.56f, 0f) })
         )
 
         // 顶栏收口：左返回圆钮 + 右单颗 ⋯ 液态玻璃圆钮（通透实时折射 + 流体微形变）
-        val btnIconTint = if (isDark) Color.White else Color(0xFF111827)
+        val overWideCover = useWideDetail && !scrolledPastHero
+        val btnIconTint = textPrimary
+        val btnTint = if (overWideCover) surface.copy(alpha = 0.82f) else null
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = wideLayout?.margin?.dp ?: 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             LiquidGlassCircleButton(
                 onClick = onBack,
                 backdrop = detailContentBackdrop,
+                tintColor = btnTint,
                 size = 44.dp
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = btnIconTint, modifier = Modifier.size(21.dp))
+            }
+
+            if (pinCastTitle) {
+                Text("演职人员", color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
 
             Box {
                 LiquidGlassCircleButton(
                     onClick = { showMoreMenu = !showMoreMenu },
                     backdrop = detailContentBackdrop,
+                    tintColor = btnTint,
                     size = 44.dp
                 ) {
                     Icon(Icons.Rounded.MoreHoriz, "更多操作", tint = btnIconTint, modifier = Modifier.size(22.dp))
@@ -2922,6 +2955,16 @@ fun MediaDetailScreen(
                     borderWidth = 0.6.dp,
                     borderAlpha = 0.36f
                 ) {
+                    if (useWideDetail && ranked.size > 1) {
+                        DetailMenuAction(
+                            icon = Icons.Rounded.Movie,
+                            title = "版本排序",
+                            subtitle = "设置默认播放版本的优先级",
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            onClick = { showMoreMenu = false; versionSheet = true }
+                        )
+                    }
                     DetailMenuAction(
                         icon = Icons.Rounded.Dns,
                         title = "切换线路",
@@ -3008,6 +3051,7 @@ fun MediaDetailScreen(
 
     // 批量下载剧集选择弹窗
     if (showBatchDownloadSheet && isSeries && onEnqueueDownload != null) {
+        val downloadTasks by PrismDownloadManager.tasks.collectAsState()
         val downloadableEps = remember(episodes) { episodes.filterNot { it.isMissingEpisode } }
         val selectedIds = remember(downloadableEps) {
             androidx.compose.runtime.mutableStateListOf<String>()
@@ -3277,7 +3321,9 @@ fun MediaDetailScreen(
                                         .clickable(enabled = ep.inLibrary && ep.libraryItem != null) {
                                             ep.libraryItem?.let {
                                                 showScheduleSheet = false
-                                                onPlayItem(it, null)
+                                                if (useWideDetail && it.id == episodeId && it.serverId == primaryPlayTarget.serverId) {
+                                                    playWide()
+                                                } else onPlayItem(it, null)
                                             }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -3486,18 +3532,23 @@ private fun RatingBrandIcon(kind: String, numericValue: Double, compact: Boolean
     )
 }
 
+private val sectionTopPadding = 22.dp
+
 @Composable
 private fun SlimSection(
     title: String,
+    layout: TabletDetailLayout? = null,
+    titleInToolbar: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = sectionTopPadding)) {
         Text(
             text = title,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 16.sp,
+            fontSize = if (layout == null) 16.sp else 20.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 22.dp)
+            modifier = Modifier.padding(horizontal = layout?.margin?.dp ?: 22.dp)
+                .then(if (titleInToolbar) Modifier.graphicsLayer { alpha = 0f } else Modifier)
         )
         Spacer(modifier = Modifier.height(10.dp))
         content()
@@ -3537,17 +3588,19 @@ private fun SlimEpisodeCard(
     isSelected: Boolean,
     textPrimary: Color,
     textSecondary: Color,
+    tabletWidth: Dp? = null,
     onClick: (Rect?) -> Unit
 ) {
-    var cardBounds by remember { mutableStateOf<Rect?>(null) }
+    val placement = remember { CardPlacement() }
     Column(
         modifier = Modifier
-            .width(236.dp)
+            .width(tabletWidth ?: 236.dp)
             .fluidGlassPress(pressedScale = 0.975f, squash = 0.025f)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick(cardBounds) }
+                indication = null,
+                enabled = tabletWidth == null || !episode.isMissingEpisode
+            ) { onClick(placement.bounds()) }
     ) {
         EpisodeThumbnailBox(
             episode = episode,
@@ -3558,24 +3611,26 @@ private fun SlimEpisodeCard(
             cornerRadiusDp = 16,
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { if (it.isAttached) cardBounds = it.boundsInWindow() }
+                .then(placement.modifier)
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = episode.name.ifBlank { "第 ${episode.episodeNumber ?: "-"} 集" },
             color = textPrimary,
-            fontSize = 13.5.sp,
+            fontSize = if (tabletWidth != null) 15.sp else 13.5.sp,
+            lineHeight = if (tabletWidth != null) 20.sp else 18.sp,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (episode.overview.isNotBlank()) {
+        if (episode.overview.isNotBlank() || tabletWidth != null) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = episode.overview,
                 color = textSecondary,
-                fontSize = 11.5.sp,
-                lineHeight = 16.5.sp,
+                fontSize = if (tabletWidth != null) 13.sp else 11.5.sp,
+                lineHeight = if (tabletWidth != null) 19.sp else 16.5.sp,
+                minLines = if (tabletWidth != null) 2 else 1,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -3693,7 +3748,7 @@ private fun VersionTile(
             )
             when {
                 stackCount != null && stackCount > 1 -> {
-                    val pillBg = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF1E293B).copy(alpha = 0.72f)
+                    val pillBg = color.copy(alpha = if (isDark) 0.16f else 0.09f)
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -3703,7 +3758,7 @@ private fun VersionTile(
                     ) {
                         Text(
                             text = "${stackCount}版",
-                            color = Color.White,
+                            color = color,
                             fontSize = 9.5.sp,
                             lineHeight = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -3716,7 +3771,7 @@ private fun VersionTile(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = color,
                             modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = stackChevronRot }
                         )
                     }
@@ -3943,49 +3998,6 @@ private fun rankVersions(
     })
 }
 
-
-@Composable
-private fun DetailCoverWaveShimmer(
-    isDark: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val transition = rememberInfiniteTransition(label = "detailCoverWave")
-    val wavePhase by transition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "detailCoverWavePhase"
-    )
-    val baseColor = if (isDark) Color(0xFF151923) else Color(0xFFE2E8F2)
-    val shimmerPeak = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.62f)
-    val shimmerMid = if (isDark) Color(0xFF7DD3FC).copy(alpha = 0.08f) else Color(0xFF93C5FD).copy(alpha = 0.24f)
-    Box(
-        modifier = modifier
-            .background(baseColor)
-            .drawWithContent {
-                drawContent()
-                val w = size.width
-                val h = size.height
-                val band = maxOf(w, h) * 0.42f
-                val cx = w * wavePhase
-                val cy = h * (0.28f + 0.36f * wavePhase)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        0.00f to Color.Transparent,
-                        0.36f to shimmerMid,
-                        0.50f to shimmerPeak,
-                        0.64f to shimmerMid,
-                        1.00f to Color.Transparent,
-                        start = Offset(cx - band, cy - band * 0.65f),
-                        end = Offset(cx + band, cy + band * 0.65f)
-                    )
-                )
-            }
-    )
-}
 
 @Composable
 private fun MediaInfoTrackCard(

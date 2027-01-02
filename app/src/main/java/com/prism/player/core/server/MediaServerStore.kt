@@ -147,6 +147,8 @@ class MediaServerStore(context: Context) {
     // 跨服资源聚合内存缓存（5 分钟 TTL，最多 64 条）
     private val versionCache = LinkedHashMap<String, Pair<Long, List<MediaVersionOption>>>(32, 0.75f, true)
     private val VERSION_CACHE_TTL_MS = 5 * 60 * 1000L
+    // Only seed presentation fields on a repeat visit. User state and streams always come from the current entry.
+    private val recentDetails = android.util.LruCache<String, Pair<Long, MediaItem>>(12)
 
 
     private val _isLoading = MutableStateFlow(false)
@@ -193,6 +195,7 @@ class MediaServerStore(context: Context) {
     }
 
     fun clearHomeSnapshotCache() {
+        recentDetails.evictAll()
         HomeSnapshotCache.clearAll(appContext)
     }
 
@@ -554,7 +557,8 @@ class MediaServerStore(context: Context) {
         enableDouban: Boolean = true,
         tmdbApiKey: String = "",
         enableAggregation: Boolean = true,
-        mdbListApiKey: String = ""
+        mdbListApiKey: String = "",
+        showArtworks: Boolean = true
     ) {
         val entryId = UUID.randomUUID().toString()
         val isEpisode = item.type.equals("Episode", ignoreCase = true) && !item.seriesId.isNullOrBlank()
@@ -569,9 +573,19 @@ class MediaServerStore(context: Context) {
                 heroBackdropUrl = item.heroBackdropUrl,
                 logoUrl = item.logoUrl,
                 serverId = item.serverId,
-                year = item.year,
-                rating = item.rating,
-                overview = item.overview,
+                // An episode's summary and duration are not the series metadata.
+                // The original ID and season below still select the resume episode.
+                overview = "",
+                rating = null,
+                premiereDate = null,
+                runTimeTicks = 0L,
+                playbackPositionTicks = 0L,
+                seasonNumber = null,
+                episodeNumber = null,
+                techSpecs = null,
+                filePath = null,
+                streamDetails = emptyList(),
+                mediaVersions = emptyList(),
                 seriesId = sid,
                 seriesName = item.seriesName
             )
@@ -584,10 +598,21 @@ class MediaServerStore(context: Context) {
         } else {
             targetItem
         }
+        val cacheKey = versionCacheKey(seededItem, repo.servers.value, enableAggregation)
+        val previous = recentDetails.get(cacheKey)?.takeIf {
+            System.currentTimeMillis() - it.first < VERSION_CACHE_TTL_MS
+        }?.second
+        val preview = if (previous == null) seededItem else seededItem.copy(
+            people = previous.people, studios = previous.studios, genres = previous.genres,
+            year = previous.year, premiereDate = previous.premiereDate, rating = previous.rating,
+            overview = previous.overview, logoUrl = previous.logoUrl, logoTag = previous.logoTag,
+            heroBackdropUrl = previous.heroBackdropUrl, backdropUrl = previous.backdropUrl,
+            backdropTag = previous.backdropTag
+        )
         val seed = RatingProvider.cachedBundle(appContext, seededItem)?.second
         val newEntry = DetailStackEntry(
             entryId = entryId,
-            item = seededItem,
+            item = preview,
             sourceBounds = sourceBounds,
             ratings = seed?.ratings,
             extraRatings = seed?.extra.orEmpty(),
@@ -595,7 +620,7 @@ class MediaServerStore(context: Context) {
             initialEpisodeId = if (isEpisode) item.id else null
         )
         _detailEntries.update { it + newEntry }
-        loadDetailEntry(entryId, seededItem, enableDouban, tmdbApiKey, enableAggregation, mdbListApiKey)
+        loadDetailEntry(entryId, seededItem, enableDouban, tmdbApiKey, enableAggregation, showArtworks, mdbListApiKey)
     }
 
     fun refreshDetailEntry(
@@ -603,11 +628,12 @@ class MediaServerStore(context: Context) {
         enableDouban: Boolean = true,
         tmdbApiKey: String = "",
         enableAggregation: Boolean = true,
-        mdbListApiKey: String = ""
+        mdbListApiKey: String = "",
+        showArtworks: Boolean = true
     ) {
         val entry = _detailEntries.value.firstOrNull { it.entryId == entryId } ?: return
         synchronized(versionCache) { versionCache.remove(versionCacheKey(entry.item, repo.servers.value, enableAggregation)) }
-        loadDetailEntry(entryId, entry.item, enableDouban, tmdbApiKey, enableAggregation, mdbListApiKey)
+        loadDetailEntry(entryId, entry.item, enableDouban, tmdbApiKey, enableAggregation, showArtworks, mdbListApiKey)
     }
 
     fun popDetailById(entryId: String) {
@@ -633,6 +659,7 @@ class MediaServerStore(context: Context) {
         enableDouban: Boolean,
         tmdbApiKey: String,
         enableAggregation: Boolean,
+        showArtworks: Boolean,
         mdbListApiKey: String = ""
     ) {
         val server = repo.servers.value.firstOrNull { it.id == initialItem.serverId } ?: activeServer.value ?: return
@@ -650,21 +677,40 @@ class MediaServerStore(context: Context) {
         }
 
         detailJobs[entryId] = scope.launch {
-            // 「类似作品」与详情主接口并行拉取：原先要等 fetchItemDetail 返回后才发 Similar 请求，二级页海报会被串行拖慢
-            launch {
-                val sims = client.fetchSimilarItems(server, initialItem.id)
-                updateEntry(entryId) { it.copy(similarItems = sims) }
+            // Start independent requests immediately. Do not insert recommendations above
+            // existing content before the primary metadata has arrived.
+            val similar = async { client.fetchSimilarItems(server, initialItem.id) }
+            val artwork = async {
+                if (showArtworks) client.fetchItemArtworks(server, initialItem.id) else emptyList()
             }
-            val full = client.fetchItemDetail(server, initialItem.id) ?: initialItem
-            updateEntry(entryId) { it.copy(item = full) }
-            // 详情接口补齐 providerIds 后再用持久化快照同步回填一次评分，已显示的旧值不置空。
-            RatingProvider.cachedBundle(appContext, full)?.second?.let { seed ->
-                updateEntry(entryId) { e ->
-                    e.copy(
-                        ratings = if (seed.ratings.hasAny || seed.ratings.doubanScore != null || seed.ratings.tmdbScore != null) seed.ratings else e.ratings,
-                        extraRatings = if (seed.extra.isNotEmpty()) seed.extra else e.extraRatings
-                    )
-                }
+            val initialSeasonNumber = _detailEntries.value.firstOrNull { it.entryId == entryId }?.initialSeasonNumber
+            suspend fun loadSeasons(seriesId: String): Pair<List<MediaSeason>, List<MediaItem>> {
+                val seasons = client.fetchSeasons(server, seriesId)
+                val season = seasons.firstOrNull { it.indexNumber == initialSeasonNumber } ?: seasons.firstOrNull()
+                return seasons to client.fetchEpisodes(server, seriesId, season?.id)
+            }
+            val seasonData = if (initialItem.type.equals("Series", true)) async { loadSeasons(initialItem.id) } else null
+            val details = client.fetchItemDetail(server, initialItem.id)
+            if (details != null) {
+                recentDetails.put(cKey, System.currentTimeMillis() to details.copy(mediaVersions = emptyList()))
+            }
+            val full = details ?: _detailEntries.value.firstOrNull { it.entryId == entryId }?.item ?: initialItem
+            val seed = RatingProvider.cachedBundle(appContext, full)?.second
+            val localVersions = client.extractLocalVersionOptions(server, full)
+            updateEntry(entryId) { old ->
+                old.copy(
+                    item = full,
+                    ratings = seed?.ratings?.takeIf { it.hasAny } ?: old.ratings,
+                    extraRatings = seed?.extra?.takeIf { it.isNotEmpty() } ?: old.extraRatings,
+                    versionOptions = if (hasFreshCache || localVersions.isEmpty() || old.versionEpisodeId != null) {
+                        old.versionOptions
+                    } else (localVersions + old.versionOptions).distinctBy { it.id }
+                )
+            }
+            launch {
+                val arts = artwork.await()
+                val sims = similar.await()
+                updateEntry(entryId) { it.copy(artworks = arts, similarItems = sims) }
             }
             // 详情拿到最新集数及服务器已观看/收藏状态后，同步回填首页海报 Shelf、Hero、浏览页与快照。
             val detailEpCount = full.episodeCount?.takeIf { it > 0 }
@@ -713,16 +759,6 @@ class MediaServerStore(context: Context) {
                     _heroItems.value = updatedHeroes
                     persistHomeSnapshot(server.id)
                 }
-            }
-
-            val localVersions = client.extractLocalVersionOptions(server, full)
-            if (!hasFreshCache && localVersions.isNotEmpty()) {
-                updateEntry(entryId) { e -> e.copy(versionOptions = (localVersions + e.versionOptions).distinctBy { it.id }) }
-            }
-
-            launch {
-                val arts = client.fetchItemArtworks(server, full.id)
-                updateEntry(entryId) { it.copy(artworks = arts) }
             }
 
             launch {
@@ -801,26 +837,27 @@ class MediaServerStore(context: Context) {
                 null
             }
 
-            if (full.type.equals("Series", ignoreCase = true)) {
-                val seasons = client.fetchSeasons(server, full.id)
-                val targetSeasonNum = _detailEntries.value.firstOrNull { it.entryId == entryId }?.initialSeasonNumber
-                val initialSeason = seasons.firstOrNull { targetSeasonNum != null && it.indexNumber == targetSeasonNum }
-                    ?: seasons.firstOrNull()
-                val eps = client.fetchEpisodes(server, full.id, initialSeason?.id)
-                updateEntry(entryId) { it.copy(seasons = seasons, episodes = eps) }
+            if (full.type.equals("Series", true)) {
+                val (seasons, episodes) = seasonData?.await() ?: loadSeasons(full.id)
+                updateEntry(entryId) { it.copy(seasons = seasons, episodes = episodes, isLoading = false) }
+            } else {
+                updateEntry(entryId) { it.copy(isLoading = false) }
             }
-
-            updateEntry(entryId) { it.copy(isLoading = false) }
             aggJob?.join()
         }
     }
 
-    suspend fun loadEpisodeVersions(entryId: String, ep: MediaItem) = kotlinx.coroutines.coroutineScope {
-        val nodes = repo.servers.value
+    suspend fun loadEpisodeVersions(entryId: String, ep: MediaItem, enableAggregation: Boolean) = kotlinx.coroutines.coroutineScope {
+        val nodes = repo.servers.value.filter { enableAggregation || it.id == ep.serverId }
         val local = nodes.firstOrNull { it.id == ep.serverId } ?: return@coroutineScope
         val series = _detailEntries.value.firstOrNull { it.entryId == entryId }?.item ?: return@coroutineScope
-        updateEntry(entryId) { it.copy(versionEpisodeId = ep.id, versionOptions = client.extractLocalVersionOptions(local, ep),
-            isAggregatingVersions = true, versionStatus = emptyMap()) }
+        updateEntry(entryId) { old ->
+            val localVersions = client.extractLocalVersionOptions(local, ep)
+            val options = if (old.versionEpisodeId == ep.id && old.versionOptions.isNotEmpty()) {
+                old.versionOptions.filter { enableAggregation || it.server.id == local.id }.ifEmpty { localVersions }
+            } else localVersions
+            old.copy(versionEpisodeId = ep.id, versionOptions = options, isAggregatingVersions = true, versionStatus = emptyMap())
+        }
         kotlinx.coroutines.delay(180)
         nodes.map { node ->
             launch {
