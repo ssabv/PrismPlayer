@@ -291,7 +291,7 @@ fun SettingsScreen(
     Box(modifier = modifier.fillMaxSize()) {
         // 独立背景采样层（绝不包裹 LazyColumn / 卡片，避免自引用循环）
         Box(modifier = Modifier.fillMaxSize().glassSource(settingsBgBackdrop)) {
-            Box(Modifier.fillMaxSize().background(if (isDark) Color(0xFF111216) else Color(0xFFF3F4F8)))
+            Box(Modifier.fillMaxSize().background(if (isDark) bg else Color(0xFFF3F4F8)))
         }
         val groups = listOf(
             "个性化" to filteredCategories.filter { it in listOf(SettingsCategory.APPEARANCE, SettingsCategory.MEDIA_BADGES, SettingsCategory.HOME_LIBRARY) },
@@ -683,18 +683,18 @@ private fun SettingsSubPage(
                             SettingSwitchRow("列表边缘回弹", "开启后，列表滑到顶部或底部边缘时会产生拉伸与回弹效果", settings.enableListOverscroll) { v ->
                                 onUpdateSettings { it.copy(enableListOverscroll = v) }
                             }
-                            SettingSwitchRow("动态取色背景", "根据当前海报主色调渲染柔和的动态背景氛围", settings.enablePosterDiffusion) { v ->
+                            SettingSwitchRow("动态取色背景", "浅色主题下跟随海报取色，深色主题始终使用纯黑背景", settings.enablePosterDiffusion) { v ->
                                 onUpdateSettings { it.copy(enablePosterDiffusion = v) }
                             }
-                            if (settings.enablePosterDiffusion) PreferenceGroup("动态取色强度与细节") {
+                            if (!isDark && settings.enablePosterDiffusion) PreferenceGroup("动态取色强度与细节") {
                                 val modes = listOf("轻度", "中度", "重度")
-                                val previewSample = remember(isDark) {
+                                val previewSample = remember {
                                     com.prism.player.ui.theme.AmbientPalette(
                                         primaryGlow = Color(0xFF3B82F6),
                                         secondaryGlow = Color(0xFFEC4899),
-                                        baseTint = if (isDark) Color(0xFF1E293B) else Color(0xFFDCEAFE),
+                                        baseTint = Color(0xFFDCEAFE),
                                         heroDeepBase = Color(0xFF1E3A8A),
-                                        ambientCanvas = if (isDark) Color(0xFF131B2E) else Color(0xFFE7EEFA)
+                                        ambientCanvas = Color(0xFFE7EEFA)
                                     )
                                 }
                                 val previewOpts = com.prism.player.ui.theme.AmbientOptions(
@@ -704,8 +704,7 @@ private fun SettingsSubPage(
                                 )
                                 val previewPalette = com.prism.player.ui.theme.tuneAmbientPalette(
                                     raw = previewSample,
-                                    options = previewOpts,
-                                    isDark = isDark
+                                    options = previewOpts
                                 )
                                 Box(
                                     modifier = Modifier
@@ -715,14 +714,14 @@ private fun SettingsSubPage(
                                         .clip(RoundedCornerShape(14.dp))
                                         .border(
                                             0.6.dp,
-                                            if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f),
+                                            Color.Black.copy(alpha = 0.08f),
                                             RoundedCornerShape(14.dp)
                                         )
                                 ) {
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         com.prism.player.ui.theme.LocalAmbientOptions provides previewOpts
                                     ) {
-                                        AmbientDiffusionBackground(palette = previewPalette, isDark = isDark)
+                                        AmbientDiffusionBackground(palette = previewPalette, isDark = false)
                                     }
                                     Row(
                                         modifier = Modifier
@@ -745,13 +744,13 @@ private fun SettingsSubPage(
                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 "实时预览 · ${modes[settings.ambientMode.coerceIn(0, 2)]}",
-                                                color = if (isDark) Color.White else Color(0xFF0F172A),
+                                                color = Color(0xFF0F172A),
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
                                                 "模糊 ${settings.ambientBlur}dp · 淡化 ${settings.ambientFade}%",
-                                                color = if (isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF334155),
+                                                color = Color(0xFF334155),
                                                 fontSize = 11.5.sp
                                             )
                                         }

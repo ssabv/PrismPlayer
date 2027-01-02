@@ -122,7 +122,7 @@ fun DownloadsScreen(
             palette = LocalGlobalAmbientPalette.current ?: if (isDark) AmbientPalette.DefaultDark else AmbientPalette.DefaultLight,
             isDark = isDark
         )
-        Box(
+        if (!isDark) Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     listOf(bg.copy(alpha = 0.24f), bg.copy(alpha = 0.62f), bg.copy(alpha = 0.90f))

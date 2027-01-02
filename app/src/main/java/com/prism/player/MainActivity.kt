@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -68,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -138,7 +140,9 @@ import com.prism.player.ui.screens.PlayerScreen
 import com.prism.player.ui.screens.ResourceLibraryScreen
 import com.prism.player.ui.screens.SettingsCategory
 import com.prism.player.ui.screens.SettingsScreen
+import com.prism.player.ui.theme.AmbientPalette
 import com.prism.player.ui.theme.AppThemeMode
+import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.theme.PrismColors
 import com.prism.player.ui.theme.PrismTheme
 import kotlinx.coroutines.Job
@@ -199,6 +203,8 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             DisposableEffect(isDark) {
+                val windowColor = if (isDark) PrismColors.Background else PrismColors.LightBackground
+                window.setBackgroundDrawable(ColorDrawable(windowColor.toArgb()))
                 enableEdgeToEdge(
                     statusBarStyle = if (isDark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -1164,7 +1170,10 @@ private fun PrismApp(
         Box(modifier = Modifier.fillMaxSize().freezeWhenHidden(hideUnderlyingPages)
             .then(if (tablet) playerSlide.modifier else Modifier)) {
         Box(modifier = Modifier.fillMaxSize().then(if (tablet) downloadsSlide.modifier else Modifier)) {
-            var globalAmbientPalette by remember { mutableStateOf<com.prism.player.ui.theme.AmbientPalette?>(null) }
+            val darkTheme = LocalIsDarkTheme.current
+            var globalAmbientPalette by remember(darkTheme) {
+                mutableStateOf(if (darkTheme) AmbientPalette.DefaultDark else null)
+            }
             val overscrollFactory = if (settings.enableListOverscroll) {
                 androidx.compose.foundation.rememberPlatformOverscrollFactory()
             } else null

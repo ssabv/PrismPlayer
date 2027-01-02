@@ -62,11 +62,15 @@ internal fun WelcomeLibrary(
     }
     val pager = rememberPagerState { scenes.size }
     val colors = MaterialTheme.colorScheme
-    val accent = if (LocalIsDarkTheme.current) Color(0xFF95C8FF) else Color(0xFF145CCC)
+    val isDark = LocalIsDarkTheme.current
+    val accent = if (isDark) Color(0xFF95C8FF) else Color(0xFF145CCC)
+    val page = if (isDark) Modifier.background(colors.background) else {
+        val sky = lerp(colors.background, scenes[pager.currentPage].sky, 0.19f)
+        Modifier.background(Brush.verticalGradient(listOf(sky, colors.background)))
+    }
     Column(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-            lerp(colors.background, scenes[pager.currentPage].sky, 0.19f), colors.background
-        ))).statusBarsPadding().verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 132.dp),
+        Modifier.fillMaxSize().then(page)
+            .statusBarsPadding().verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 132.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -106,7 +106,6 @@ import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
 import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.theme.LocalVisualStyle
-import com.prism.player.ui.theme.PrismColors
 import com.prism.player.ui.theme.VisualStyle
 import com.prism.player.ui.theme.rememberPosterAmbient
 import kotlinx.coroutines.Job
@@ -128,6 +127,9 @@ internal fun EpisodeThumbnailBox(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val colors = MaterialTheme.colorScheme
+    val badgeBackground = colors.surface.copy(alpha = 0.88f)
+    val watchedColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF087A46)
     val shape = RoundedCornerShape(cornerRadiusDp.dp)
     val preferredUrl = remember(episode.id, episode.primaryTag, episode.primaryUrl, episode.backdropTag, episode.backdropUrl, fallbackUrl) {
         when {
@@ -145,10 +147,10 @@ internal fun EpisodeThumbnailBox(
         modifier = modifier
             .aspectRatio(16f / 9f)
             .clip(shape)
-            .background(if (isDark) Color(0xFF141926) else Color(0xFFDFE3EC))
+            .background(colors.surfaceVariant)
             .border(
                 width = if (isSelected) 1.5.dp else 0.55.dp,
-                color = if (isSelected) PrismColors.AccentBlue.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                color = if (isSelected) colors.primary else colors.onSurface.copy(alpha = 0.16f),
                 shape = shape
             )
     ) {
@@ -165,24 +167,24 @@ internal fun EpisodeThumbnailBox(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        // 柔和底部暗角保护角标与进度条
+        // 仅在边缘叠加主题底色，保留缩略图中部的原色。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.14f),
-                        0.45f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = 0.56f)
+                        0.00f to colors.surface.copy(alpha = 0.10f),
+                        0.45f to colors.surface.copy(alpha = 0f),
+                        1.00f to colors.surface.copy(alpha = if (isDark) 0.52f else 0.32f)
                     )
                 )
         )
         episode.episodeNumber?.let { epNum ->
             if (!showDuration) {
-                Text(epNum.toString().padStart(2, '0'), color = Color.White,
+                Text(epNum.toString().padStart(2, '0'), color = colors.onSurface,
                     fontSize = 14.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .38f))
+                        .clip(RoundedCornerShape(6.dp)).background(badgeBackground)
                         .padding(horizontal = 5.dp, vertical = 2.dp))
             } else
             Box(
@@ -190,13 +192,13 @@ internal fun EpisodeThumbnailBox(
                     .align(Alignment.TopStart)
                     .padding(7.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(Color.Black.copy(alpha = 0.54f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(7.dp))
+                    .background(badgeBackground)
+                    .border(0.5.dp, colors.onSurface.copy(alpha = 0.15f), RoundedCornerShape(7.dp))
                     .padding(horizontal = 6.5.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = "第 $epNum 集",
-                    color = Color.White,
+                    color = colors.onSurface,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -209,10 +211,10 @@ internal fun EpisodeThumbnailBox(
                     .padding(7.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(PrismColors.AccentBlue),
+                    .background(colors.primary),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.PlayArrow, null, tint = colors.onPrimary, modifier = Modifier.size(14.dp))
             }
         } else if (watched) {
             Box(
@@ -221,14 +223,14 @@ internal fun EpisodeThumbnailBox(
                     .padding(7.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.28f))
-                    .border(1.6.dp, Color(0xFF22C55E), CircleShape),
+                    .background(badgeBackground)
+                    .border(1.6.dp, watchedColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "已观看",
-                    tint = Color(0xFF22C55E),
+                    tint = watchedColor,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -239,12 +241,12 @@ internal fun EpisodeThumbnailBox(
                     .align(Alignment.BottomEnd)
                     .padding(end = 7.dp, bottom = if (episode.progress > 0f && !watched) 8.dp else 6.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.52f))
+                    .background(badgeBackground)
                     .padding(horizontal = 5.5.dp, vertical = 1.5.dp)
             ) {
                 Text(
                     text = "${episode.runtimeMinutes}分钟",
-                    color = Color.White.copy(alpha = 0.92f),
+                    color = colors.onSurface,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -258,8 +260,8 @@ internal fun EpisodeThumbnailBox(
                     .fillMaxWidth()
                     .height(3.dp)
                     .clip(RoundedCornerShape(bottomStart = cornerRadiusDp.dp, bottomEnd = cornerRadiusDp.dp)),
-                color = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
-                trackColor = Color.White.copy(alpha = 0.24f)
+                color = if (isSelected) colors.onSurface else colors.primary,
+                trackColor = colors.surface.copy(alpha = 0.60f)
             )
         }
     }
@@ -479,7 +481,7 @@ fun EpisodeListScreen(
             // 列表内玻璃只采样同级背景，避免回读包含自身的页面图层。
             Box(modifier = Modifier.fillMaxSize().glassSource(bgBackdrop)) {
                 // 底层：海报柔光模糊图 + 连续同色系冰雾弥散层
-                if (fallbackBackdrop.isNotBlank()) {
+                if (!isDark && fallbackBackdrop.isNotBlank()) {
                     AsyncImage(
                         model = ImageCacheHelper.buildCachedImageRequest(
                             context, fallbackBackdrop, seriesItem.id, "backdrop", seriesItem.backdropTag, "w640"
@@ -493,10 +495,7 @@ fun EpisodeListScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                if (isDark) ambientPalette.ambientCanvas.copy(alpha = 0.72f)
-                                else ambientPalette.ambientCanvas.copy(alpha = 0.78f)
-                            )
+                            .background(ambientPalette.ambientCanvas.copy(alpha = 0.78f))
                     )
                 }
                 AmbientDiffusionBackground(
@@ -519,15 +518,15 @@ fun EpisodeListScreen(
                             1f to ambientPalette.ambientCanvas)))
                     }
                 }
-                // 二次柔化遮罩保证浅色文字阅读对比清晰
-                Box(
+                // 仅在浅色模式柔化背景，避免深色模式额外叠加全屏遮罩。
+                if (!isDark) Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
                                 0.00f to Color.Transparent,
-                                0.35f to ambientPalette.ambientCanvas.copy(alpha = if (isDark) 0.24f else 0.18f),
-                                1.00f to ambientPalette.ambientCanvas.copy(alpha = if (isDark) 0.42f else 0.34f)
+                                0.35f to ambientPalette.ambientCanvas.copy(alpha = 0.18f),
+                                1.00f to ambientPalette.ambientCanvas.copy(alpha = 0.34f)
                             )
                         )
                 )

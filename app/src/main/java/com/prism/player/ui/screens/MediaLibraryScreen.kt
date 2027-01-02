@@ -105,7 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import com.prism.player.ui.components.captureCaption
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -149,6 +149,7 @@ import com.prism.player.ui.components.PosterOriginBounds
 import com.prism.player.ui.components.repaintBoundary
 import com.prism.player.ui.theme.AmbientDiffusionBackground
 import com.prism.player.ui.theme.AmbientPalette
+import com.prism.player.ui.theme.HeroFeatherSpec
 import com.prism.player.ui.theme.LocalIsDarkTheme
 import com.prism.player.ui.theme.PrismColors
 import com.prism.player.ui.theme.rememberPosterAmbient
@@ -244,7 +245,7 @@ fun MediaLibraryScreen(
     val rawHeroHeight = if (isTabletLandscape) {
         (screenHeightDp * 0.60f).dp.coerceIn(340.dp, 460.dp)
     } else {
-        com.prism.player.ui.theme.HeroFeatherSpec.carouselHeight(screenHeightDp, isWideHero)
+        HeroFeatherSpec.carouselHeight(screenHeightDp, isWideHero)
     }
     val heroHeight = with(density) { rawHeroHeight.toPx().roundToInt().toDp() }
     val heroHeightPx = with(density) { heroHeight.toPx().coerceAtLeast(1f) }
@@ -402,13 +403,13 @@ fun MediaLibraryScreen(
             activeHeroItem?.primaryUrl?.ifBlank { activeHeroItem.heroBackdropUrl }?.ifBlank { activeHeroItem.backdropUrl }
         },
         enabled = settings.enablePosterDiffusion && activeHeroItem != null,
-        isDark = isDark
+        isDark = isDark,
+        onTargetPalette = onAmbientPaletteChanged
     )
 
     // v0.10.0：真·无边界全出血弥散 — 整页底色与 Hero 羽化终点统一为同一 ambientCanvas，彻底消除中间硬横杠
     val useAmbient = settings.enablePosterDiffusion
     val ambientPalette = if (useAmbient || isDark) ambient else AmbientPalette.DefaultLight
-    LaunchedEffect(ambientPalette) { onAmbientPaletteChanged(ambientPalette) }
     val ambientCanvas = ambientPalette.ambientCanvas
     val mistBase = ambientCanvas
     val heroTextPrimary = if (isDark) Color.White else Color(0xFF141824)
@@ -548,25 +549,37 @@ fun MediaLibraryScreen(
                                 beyondViewportPageCount = if (currentReady && heroAutoVisible && pageCount > 2) 1 else 0,
                                 modifier = Modifier.fillMaxSize()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        if (heroPosterVisible) drawContent()
-                                        drawRect(
-                                            brush = com.prism.player.ui.theme.HeroFeatherSpec.homeBottomMaskBrush(
-                                                isWideHero = isWideHero,
-                                                startY = 0f,
-                                                endY = size.height
-                                            ),
-                                            topLeft = Offset(-2f, -2f),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
-                                            blendMode = BlendMode.DstIn
+                                    .drawWithCache {
+                                        val mask = HeroFeatherSpec.homeBottomMaskBrush(
+                                            isWideHero = isWideHero,
+                                            startY = 0f,
+                                            endY = size.height
                                         )
-                                        val clearY = kotlin.math.floor(size.height * 0.999f)
-                                        drawRect(
-                                            color = Color.Transparent,
-                                            topLeft = Offset(-2f, clearY),
-                                            size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
-                                            blendMode = BlendMode.Clear
-                                        )
+                                        // 横屏文字底色随头图一起淡出，避免遮罩在图片底边突然截断。
+                                        val textShade = if (isTabletLandscape) Brush.horizontalGradient(
+                                            0f to ambientCanvas.copy(alpha = if (isDark) 0.56f else 0.44f),
+                                            0.48f to ambientCanvas.copy(alpha = if (isDark) 0.16f else 0.12f),
+                                            1f to ambientCanvas.copy(alpha = 0f)
+                                        ) else null
+                                        onDrawWithContent {
+                                            if (heroPosterVisible) {
+                                                drawContent()
+                                                if (textShade != null) drawRect(brush = textShade)
+                                            }
+                                            drawRect(
+                                                brush = mask,
+                                                topLeft = Offset(-2f, -2f),
+                                                size = androidx.compose.ui.geometry.Size(size.width + 4f, size.height + 4f),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                            val clearY = kotlin.math.floor(size.height * 0.999f)
+                                            drawRect(
+                                                color = Color.Transparent,
+                                                topLeft = Offset(-2f, clearY),
+                                                size = androidx.compose.ui.geometry.Size(size.width + 4f, (size.height - clearY + 4f).coerceAtLeast(0f)),
+                                                blendMode = BlendMode.Clear
+                                            )
+                                        }
                                     }
                             ) { page ->
                                 val realPage = actualPageIndex(page)
@@ -728,24 +741,10 @@ fun MediaLibraryScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(com.prism.player.ui.theme.HeroFeatherSpec.TOP_SCRIM_HEIGHT)
+                                    .height(HeroFeatherSpec.TOP_SCRIM_HEIGHT)
                                     .align(Alignment.TopCenter)
-                                    .background(com.prism.player.ui.theme.HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
+                                    .background(HeroFeatherSpec.topScrimBrush(isDark, ambientCanvas))
                             )
-                            if (isTabletLandscape) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                0.0f to ambientCanvas.copy(alpha = if (isDark) 0.56f else 0.44f),
-                                                0.48f to ambientCanvas.copy(alpha = if (isDark) 0.16f else 0.12f),
-                                                1.0f to Color.Transparent
-                                            )
-                                        )
-                                )
-                            }
-
                             if (curHeroItem != null) {
                                 androidx.compose.runtime.key(curHeroItem.serverId, curHeroItem.id) {
                                     val item = curHeroItem
@@ -1443,15 +1442,11 @@ fun MediaLibraryScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(112.dp)
                 .graphicsLayer { alpha = topMaskAlpha }
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to (if (isDark) Color(0xCC0B0F1A) else mistBase.copy(alpha = 0.88f)),
-                        0.58f to (if (isDark) Color(0x770B0F1A) else mistBase.copy(alpha = 0.46f)),
-                        1.00f to Color.Transparent
-                    )
-                )
+                .background(remember(mistBase, isDark) {
+                    HeroFeatherSpec.softFade(mistBase, if (isDark) 0.80f else 0.88f, 0f)
+                })
         )
 
         if (activeServer != null) {

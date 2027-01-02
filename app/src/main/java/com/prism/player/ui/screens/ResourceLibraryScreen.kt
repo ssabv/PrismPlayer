@@ -254,7 +254,7 @@ fun ResourceLibraryScreen(
                 palette = LocalGlobalAmbientPalette.current ?: if (isDark) AmbientPalette.DefaultDark else AmbientPalette.DefaultLight,
                 isDark = isDark
             )
-            Box(
+            if (!isDark) Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         listOf(resBg.copy(alpha = .18f), resBg.copy(alpha = .52f), resBg.copy(alpha = .84f))

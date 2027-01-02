@@ -690,7 +690,7 @@ fun ContinueWatchingScreen(
         // 独立背景采样层（绝不包裹 LazyColumn）
         Box(modifier = Modifier.fillMaxSize().glassSource(watchBgBackdrop)) {
             AmbientDiffusionBackground(palette = ambientPalette, isDark = isDark)
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+            if (!isDark) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                 listOf(bg.copy(alpha = .18f), bg.copy(alpha = .52f), bg.copy(alpha = .84f)))))
         }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {

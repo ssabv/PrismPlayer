@@ -7,7 +7,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.draw.blur
+import com.prism.player.ui.components.diffusionLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,16 +37,15 @@ data class AmbientPalette(
     val secondaryGlow: Color,
     val baseTint: Color,
     val heroDeepBase: Color,
-    /** v0.10.0：全页统一柔光画布色（严禁纯白 #FFFFFF），头图底部 100% 羽化到此色消除硬横杠。 */
+    /** 页面底色与头图羽化终点保持一致。 */
     val ambientCanvas: Color = baseTint
 ) {
     companion object {
         val DefaultDark = AmbientPalette(
-            primaryGlow = Color(0xFF1E3A8A),
-            secondaryGlow = Color(0xFF312E81),
-            baseTint = Color(0xFF0A0F1D),
-            heroDeepBase = Color(0xFF0D1426),
-            ambientCanvas = Color(0xFF0A0F1D)
+            primaryGlow = PrismColors.Background,
+            secondaryGlow = PrismColors.Background,
+            baseTint = PrismColors.Background,
+            heroDeepBase = PrismColors.Background
         )
         val DefaultLight = AmbientPalette(
             primaryGlow = Color(0xFFCBD9F2),
@@ -70,29 +69,34 @@ fun rememberPosterAmbient(
     imageUrl: String?,
     enabled: Boolean,
     isDark: Boolean,
-    initialTunedPalette: AmbientPalette? = null
+    initialTunedPalette: AmbientPalette? = null,
+    onTargetPalette: ((AmbientPalette) -> Unit)? = null
 ): AmbientPalette {
-    val fallback = if (isDark) AmbientPalette.DefaultDark else AmbientPalette.DefaultLight
-    val context = LocalContext.current
-    val cachedInit = remember(imageUrl, isDark, enabled) {
-        if (!enabled || imageUrl.isNullOrBlank()) null
-        else ambientCache.get("$imageUrl|$isDark")
+    // 深色主题跳过海报取色和颜色动画，切换主题时直接使用纯黑底色。
+    if (isDark) {
+        LaunchedEffect(Unit) { onTargetPalette?.invoke(AmbientPalette.DefaultDark) }
+        return AmbientPalette.DefaultDark
     }
-    var extracted by remember(imageUrl, isDark, enabled) {
+    val fallback = AmbientPalette.DefaultLight
+    val context = LocalContext.current
+    val cachedInit = remember(imageUrl, enabled) {
+        if (!enabled || imageUrl.isNullOrBlank()) null
+        else ambientCache.get(imageUrl)
+    }
+    var extracted by remember(imageUrl, enabled) {
         mutableStateOf(cachedInit ?: fallback)
     }
-    var hasExtracted by remember(imageUrl, isDark, enabled) {
+    var hasExtracted by remember(imageUrl, enabled) {
         mutableStateOf(cachedInit != null)
     }
 
-    LaunchedEffect(imageUrl, isDark, enabled) {
+    LaunchedEffect(imageUrl, enabled) {
         if (!enabled || imageUrl.isNullOrBlank()) {
             extracted = fallback
             hasExtracted = false
             return@LaunchedEffect
         }
-        val cacheKey = "$imageUrl|$isDark"
-        ambientCache.get(cacheKey)?.let {
+        ambientCache.get(imageUrl)?.let {
             extracted = it
             hasExtracted = true
             return@LaunchedEffect
@@ -107,8 +111,8 @@ fun rememberPosterAmbient(
                     .build()
                 val res = loader.execute(req) as? SuccessResult ?: return@runCatching null
                 val bmp = res.drawable.toBitmap(32, 32, Bitmap.Config.ARGB_8888)
-                val pal = extractPalette(bmp, isDark)
-                ambientCache.put(cacheKey, pal)
+                val pal = extractPalette(bmp)
+                ambientCache.put(imageUrl, pal)
                 pal
             }.getOrNull()
         }
@@ -121,10 +125,12 @@ fun rememberPosterAmbient(
     val options = LocalAmbientOptions.current
     val targetPalette = when {
         !enabled || imageUrl.isNullOrBlank() -> fallback
-        hasExtracted -> tuneAmbientPalette(extracted, options, isDark)
+        hasExtracted -> tuneAmbientPalette(extracted, options)
         initialTunedPalette != null -> initialTunedPalette
-        else -> tuneAmbientPalette(fallback, options, isDark)
+        else -> tuneAmbientPalette(fallback, options)
     }
+    // Share a single palette per change. Interpolated colors stay on this screen.
+    LaunchedEffect(targetPalette) { onTargetPalette?.invoke(targetPalette) }
     val p by animateColorAsState(targetPalette.primaryGlow, tween(550, easing = AmbientEaseOutCubic), label = "ambientPrimary")
     val s by animateColorAsState(targetPalette.secondaryGlow, tween(550, easing = AmbientEaseOutCubic), label = "ambientSecondary")
     val b by animateColorAsState(targetPalette.baseTint, tween(550, easing = AmbientEaseOutCubic), label = "ambientBase")
@@ -135,10 +141,9 @@ fun rememberPosterAmbient(
 
 internal fun tuneAmbientPalette(
     raw: AmbientPalette,
-    options: AmbientOptions,
-    isDark: Boolean
+    options: AmbientOptions
 ): AmbientPalette {
-    val pureNeutral = if (isDark) Color(0xFF0A0D14) else Color(0xFFF6F6F9)
+    val pureNeutral = Color(0xFFF6F6F9)
     val fade = options.fade.coerceIn(0f, 1f)
     fun scaleSat(color: Color, k: Float): Color {
         val y = color.red * 0.299f + color.green * 0.587f + color.blue * 0.114f
@@ -152,14 +157,14 @@ internal fun tuneAmbientPalette(
         else -> 1.12f
     }
     val glowNeutralMix = when (options.mode) {
-        0 -> if (isDark) 0.52f else 0.50f
-        2 -> if (isDark) 0.12f else 0.08f
-        else -> if (isDark) 0.28f else 0.24f
+        0 -> 0.50f
+        2 -> 0.08f
+        else -> 0.24f
     }
     val canvasNeutralMix = when (options.mode) {
-        0 -> if (isDark) 0.80f else 0.72f
-        2 -> if (isDark) 0.34f else 0.28f
-        else -> if (isDark) 0.58f else 0.48f
+        0 -> 0.72f
+        2 -> 0.28f
+        else -> 0.48f
     }
     fun tuneGlow(color: Color): Color {
         val vivid = lerp(scaleSat(color, satK), pureNeutral, glowNeutralMix)
@@ -178,11 +183,7 @@ internal fun tuneAmbientPalette(
     )
 }
 
-/**
- * 模块二：全站「海报色柔光弥散」背景。
- * 在浅色/深色主题下都不再使用纯白 #FFFFFF / 纯色底，而是基于当前 Hero 或影片海报主色铺设
- * 低饱和、高通透的冰雾/柔光弥散渐变（雾蓝 + 浅紫灰 + 底部暖杏），随海报切换由 AmbientPalette 平滑变色。
- */
+/** 深色页面固定纯黑，浅色页面保留海报取色和柔光弥散。 */
 @Composable
 fun AmbientDiffusionBackground(
     palette: AmbientPalette,
@@ -190,34 +191,19 @@ fun AmbientDiffusionBackground(
     modifier: Modifier = Modifier,
     warmAccent: Color? = null
 ) {
+    if (isDark) {
+        Canvas(modifier.fillMaxSize()) { drawRect(PrismColors.Background) }
+        return
+    }
     val isPureGlass = LocalVisualStyle.current == VisualStyle.PURE_GLASS
-    // 无论浅色冰雾还是纯通透玻璃，始终保留低饱和海报氛围色相，绝不退化成生硬的 #FFFFFF 纯白
-    val base = when {
-        isPureGlass && isDark -> lerp(palette.ambientCanvas, Color(0xFF070A12), 0.42f)
-        isPureGlass -> lerp(palette.ambientCanvas, Color(0xFFECEEF4), 0.14f)
-        else -> palette.ambientCanvas
-    }
-    val topWash = when {
-        isPureGlass && isDark -> lerp(base, palette.primaryGlow, 0.26f)
-        isPureGlass -> lerp(base, palette.primaryGlow, 0.20f)
-        isDark -> lerp(base, Color(0xFF0C111E), 0.28f)
-        else -> lerp(base, palette.primaryGlow, 0.26f)
-    }
-    val midWash = when {
-        isDark -> lerp(base, palette.secondaryGlow, 0.16f)
-        else -> lerp(base, palette.secondaryGlow, 0.14f)
-    }
-    val bottomWash = when {
-        isDark -> lerp(base, palette.primaryGlow, 0.20f)
-        else -> lerp(base, palette.primaryGlow, 0.18f)
-    }
+    val base = if (isPureGlass) lerp(palette.ambientCanvas, Color(0xFFECEEF4), 0.14f) else palette.ambientCanvas
+    val topWash = lerp(base, palette.primaryGlow, if (isPureGlass) 0.20f else 0.26f)
+    val midWash = lerp(base, palette.secondaryGlow, 0.14f)
+    val bottomWash = lerp(base, palette.primaryGlow, 0.18f)
     val glowPrimary = palette.primaryGlow
     val glowSecondary = palette.secondaryGlow
     val midGlow = lerp(palette.primaryGlow, palette.secondaryGlow, 0.55f)
-    val warm = warmAccent ?: when {
-        isDark -> lerp(palette.secondaryGlow, palette.primaryGlow, 0.35f)
-        else -> lerp(palette.secondaryGlow, Color(0xFFF1E3D8), 0.34f)
-    }
+    val warm = warmAccent ?: lerp(palette.secondaryGlow, Color(0xFFF1E3D8), 0.34f)
     val options = LocalAmbientOptions.current
     val modeAlphaMul = when (options.mode) {
         0 -> 0.52f
@@ -226,15 +212,15 @@ fun AmbientDiffusionBackground(
     }
     val fadeFactor = (1f - options.fade.coerceIn(0f, 1f)).coerceIn(0f, 1f)
     val baseAlphaMul = modeAlphaMul * fadeFactor
-    val g1 = ((if (isPureGlass) (if (isDark) 0.36f else 0.38f) else (if (isDark) 0.48f else 0.46f)) * baseAlphaMul).coerceIn(0f, 0.92f)
-    val g2 = ((if (isPureGlass) (if (isDark) 0.28f else 0.32f) else (if (isDark) 0.38f else 0.38f)) * baseAlphaMul).coerceIn(0f, 0.86f)
-    val g3 = ((if (isPureGlass) (if (isDark) 0.26f else 0.30f) else (if (isDark) 0.34f else 0.34f)) * baseAlphaMul).coerceIn(0f, 0.82f)
-    val g4 = ((if (isPureGlass) (if (isDark) 0.24f else 0.28f) else (if (isDark) 0.30f else 0.32f)) * baseAlphaMul).coerceIn(0f, 0.78f)
+    val g1 = ((if (isPureGlass) 0.38f else 0.46f) * baseAlphaMul).coerceIn(0f, 0.92f)
+    val g2 = ((if (isPureGlass) 0.32f else 0.38f) * baseAlphaMul).coerceIn(0f, 0.86f)
+    val g3 = ((if (isPureGlass) 0.30f else 0.34f) * baseAlphaMul).coerceIn(0f, 0.82f)
+    val g4 = ((if (isPureGlass) 0.28f else 0.32f) * baseAlphaMul).coerceIn(0f, 0.78f)
     val blur = options.blur.coerceIn(0, 32)
     val blurT = blur / 32f
     val spread = 0.52f + blurT * 0.88f
     val canvasBlurDp = if (blur >= 6) (blur * 0.55f).dp else 0.dp
-    Canvas(modifier = modifier.fillMaxSize().then(if (canvasBlurDp > 0.dp) Modifier.blur(canvasBlurDp) else Modifier)) {
+    Canvas(modifier = modifier.fillMaxSize().diffusionLayer(canvasBlurDp)) {
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
         drawRect(
@@ -245,6 +231,7 @@ fun AmbientDiffusionBackground(
                 1.00f to bottomWash
             )
         )
+        if (baseAlphaMul == 0f) return@Canvas
         drawRect(
             Brush.radialGradient(
                 colors = listOf(glowPrimary.copy(alpha = g1), glowPrimary.copy(alpha = 0f)),
@@ -276,7 +263,7 @@ fun AmbientDiffusionBackground(
     }
 }
 
-private fun extractPalette(bmp: Bitmap, isDark: Boolean): AmbientPalette {
+private fun extractPalette(bmp: Bitmap): AmbientPalette {
     val w = bmp.width
     val h = bmp.height
     val bucketCount = 18
@@ -334,26 +321,15 @@ private fun extractPalette(bmp: Bitmap, isDark: Boolean): AmbientPalette {
     val rawBot = if (secondIdx >= 0) bucketColor(secondIdx, avgColor) else lerp(rawTop, avgColor, 0.5f)
     val deepBase = lerp(lerp(rawTop, rawBot, 0.5f), Color(0xFF0A0D16), 0.50f)
 
-    return if (isDark) {
-        val canvas = lerp(lerp(rawTop, rawBot, 0.45f), Color(0xFF080B12), 0.42f)
-        AmbientPalette(
-            primaryGlow = rawTop,
-            secondaryGlow = rawBot,
-            baseTint = canvas,
-            heroDeepBase = deepBase,
-            ambientCanvas = canvas
-        )
-    } else {
-        // 保留真实主色供 tuneAmbientPalette 按「轻/中/重」清晰分级，不再预混灰白洗淡
-        val canvas = lerp(lerp(rawTop, rawBot, 0.45f), Color(0xFFF2F3F7), 0.30f)
-        AmbientPalette(
-            primaryGlow = rawTop,
-            secondaryGlow = rawBot,
-            baseTint = canvas,
-            heroDeepBase = deepBase,
-            ambientCanvas = canvas
-        )
-    }
+    // 保留真实主色供 tuneAmbientPalette 按「轻/中/重」分级。
+    val canvas = lerp(lerp(rawTop, rawBot, 0.45f), Color(0xFFF2F3F7), 0.30f)
+    return AmbientPalette(
+        primaryGlow = rawTop,
+        secondaryGlow = rawBot,
+        baseTint = canvas,
+        heroDeepBase = deepBase,
+        ambientCanvas = canvas
+    )
 }
 
 
@@ -367,12 +343,24 @@ internal val LocalGlobalAmbientPalette = androidx.compose.runtime.compositionLoc
 object HeroFeatherSpec {
     val TOP_SCRIM_HEIGHT = 40.dp
 
+    // 两端斜率归零，渐变与原图、纯色背景的交界处没有突变。
+    private fun smoothStep(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return x * x * (3f - 2f * x)
+    }
+
+    fun softFade(color: Color, from: Float, to: Float, startY: Float = 0f, endY: Float = Float.POSITIVE_INFINITY): Brush =
+        Brush.verticalGradient(
+            colors = List(25) { color.copy(alpha = from + (to - from) * smoothStep(it / 24f)) },
+            startY = startY, endY = endY
+        )
+
     fun carouselHeight(screenHeightDp: Int, wide: Boolean) =
         if (wide) (screenHeightDp * 0.49f).dp.coerceIn(370.dp, 440.dp)
         else (screenHeightDp * 0.62f).dp.coerceIn(470.dp, 560.dp)
 
-    const val HOME_PORTRAIT_START = 0.56f
-    const val HOME_WIDE_START = 0.54f
+    const val HOME_PORTRAIT_START = 0.50f
+    const val HOME_WIDE_START = 0.48f
     const val DETAIL_START = 0.59f
     const val FEATHER_ZERO_END = 0.998f
 
@@ -429,11 +417,14 @@ object HeroFeatherSpec {
         )
     }
 
-    fun topScrimBrush(isDark: Boolean, ambientCanvas: Color): Brush = Brush.verticalGradient(
-        0.00f to (if (isDark) Color.Black.copy(alpha = 0.24f) else ambientCanvas.copy(alpha = 0.13f)),
-        0.48f to (if (isDark) Color.Black.copy(alpha = 0.08f) else ambientCanvas.copy(alpha = 0.04f)),
-        1.00f to Color.Transparent
-    )
+    fun topScrimBrush(isDark: Boolean, ambientCanvas: Color): Brush {
+        val tint = if (isDark) Color.Black else ambientCanvas
+        return Brush.verticalGradient(
+            0.00f to tint.copy(alpha = if (isDark) 0.24f else 0.13f),
+            0.48f to tint.copy(alpha = if (isDark) 0.08f else 0.04f),
+            1.00f to tint.copy(alpha = 0f)
+        )
+    }
 
     fun homeBottomScrimFraction(isWideHero: Boolean): Float = if (isWideHero) 0.34f else 0.30f
 

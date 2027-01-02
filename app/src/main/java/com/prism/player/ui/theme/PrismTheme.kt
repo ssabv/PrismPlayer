@@ -24,7 +24,7 @@ val LocalIsDarkTheme = compositionLocalOf { true }
 val LocalVisualStyle = compositionLocalOf { VisualStyle.ICE_MIST }
 
 object PrismColors {
-    val Background = Color(0xFF06080E)
+    val Background = Color.Black
     val Surface = Color(0xFF0D111C)
     val SurfaceElevated = Color(0xFF141A29)
     val LightBackground = Color(0xFFF3F5F9)
