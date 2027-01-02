@@ -174,7 +174,7 @@ enum class SettingsCategory(
     APPEARANCE("外观与动效", Icons.Rounded.Palette, Color(0xFF8B5CF6), "主题 浅色冰雾 深色沉浸 液态玻璃 弥散 转场 动画 速度 返回 列表 滚动 回弹 拉伸 平板 宽屏 详情 预测返回"),
     MEDIA_BADGES("媒体徽章", Icons.Rounded.Style, Color(0xFFA855F7), "徽章 杜比视界 HDR 4K Atmos 远程 JSON GitHub 预览"),
     HOME_LIBRARY("首页与媒体库", Icons.Rounded.Home, Color(0xFF3B82F6), "首页 海报 列数 评分角标 Hero 继续观看 点按 播放 详情 平板 剧详细 媒体详细 简介 艺术图 域名 豆瓣 TMDB"),
-    PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 方向"),
+    PLAYBACK_CONTROLS("播放与手势", Icons.Rounded.PlayCircleOutline, Color(0xFF10B981), "快进 快退 双击 长按 手势 倍速 连播 后台 画中画 小窗按钮 方向"),
     PLAYBACK_KERNEL("内核与解码", Icons.Rounded.Settings, Color(0xFF526581), "内核 libmpv ExoPlayer 解码 hwdec DV HDR HDR10 基础层 回退 P7 P8 杜比映射 色调映射 超分 Anime4K 补帧 插帧 降混 立体声 缓冲 定位 跳转 精确 续播 ISO HUD"),
     SUBTITLE_AUDIO("字幕与音轨", Icons.Rounded.Subtitles, Color(0xFF06B6D4), "字幕 音轨 语言 记忆 字号 ASS 字幕渲染方式 Canvas OpenGL ExoPlayer"),
     SKIP_SEGMENTS("片头片尾", Icons.Rounded.SkipNext, Color(0xFFF59E0B), "片头 片尾 跳过 TODB TheIntroDB MediaSegments"),
@@ -1657,6 +1657,10 @@ private fun SettingsSubPage(
                                     options = listOf(0, 1, 2, 3, 5, 10).map { Triple(it, if (it == 0) "不限" else "$it 集", "") },
                                     onSelect = { n -> onUpdateSettings { it.copy(autoPlayNextLimit = n) } }
                                 )
+                            }
+                            SettingRowDivider()
+                            SettingSwitchRow("显示小窗按钮", "在播放页顶栏显示画中画入口，不影响离开时自动进入画中画", settings.showPipButton) { v ->
+                                onUpdateSettings { it.copy(showPipButton = v) }
                             }
                             SettingRowDivider()
                             SettingSwitchRow("离开自动进入画中画", "播放中按 Home 返回桌面时自动缩小为小窗", settings.autoEnterPipOnLeave) { v ->

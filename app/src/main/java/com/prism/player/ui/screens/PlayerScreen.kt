@@ -2556,16 +2556,15 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (spacious) 4.dp else 0.dp)
                     ) {
-                        PlayerIconBtn(
-                            icon = Icons.Outlined.PictureInPictureAlt,
-                            glyph = PlayerGlyph.PIP,
-                            contentDescription = "画中画",
-                            tint = Color.White,
-                            size = controlSize,
-                            iconSize = controlIcon
-                        ) {
-                            menuPage = null
-                            onEnterPip()
+                        if (settings.showPipButton) {
+                            PlayerIconBtn(
+                                icon = Icons.Outlined.PictureInPictureAlt,
+                                glyph = PlayerGlyph.PIP,
+                                contentDescription = "小窗（画中画）",
+                                size = controlSize,
+                                iconSize = controlIcon,
+                                onClick = onEnterPip
+                            )
                         }
 
                         PlayerIconBtn(onAnchor = { settingsOrigin = it },
@@ -3703,6 +3702,12 @@ fun PlayerScreen(
                             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            PanelSwitchRow(
+                                title = "显示小窗按钮",
+                                subtitle = "在播放页顶栏显示画中画入口",
+                                checked = settings.showPipButton,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) { visible -> onUpdateSettings { it.copy(showPipButton = visible) } }
                             val enhanceSummary = buildList {
                                 if (renderConfig.mpvSuperResMode != com.prism.player.core.player.MpvSuperResMode.OFF) {
                                     add(renderConfig.mpvSuperResMode.shortLabel)

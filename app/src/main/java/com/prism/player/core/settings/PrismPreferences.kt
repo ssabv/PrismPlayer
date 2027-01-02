@@ -176,6 +176,7 @@ data class PrismSettings(
     val autoPlayNextLimit: Int = 0,
     val isoPlayMode: IsoPlayMode = IsoPlayMode.AUTO_PROXY,
     val autoEnterPipOnLeave: Boolean = true,
+    val showPipButton: Boolean = true,
     val backgroundAudioPlayback: Boolean = false,
     // Subtitles & Audio Prefs
     val preferredAudioLang: String = "chi",
@@ -349,6 +350,7 @@ class PrismPreferences(context: Context) {
             put("autoPlayNextLimit", s.autoPlayNextLimit)
             put("isoPlayMode", s.isoPlayMode.name)
             put("autoEnterPipOnLeave", s.autoEnterPipOnLeave)
+            put("showPipButton", s.showPipButton)
             put("backgroundAudioPlayback", s.backgroundAudioPlayback)
             put("preferredAudioLang", s.preferredAudioLang)
             put("preferredSubLang", s.preferredSubLang)
@@ -508,6 +510,7 @@ class PrismPreferences(context: Context) {
             autoPlayNextLimit = obj.optInt("autoPlayNextLimit", cur.autoPlayNextLimit).coerceIn(0, 20),
             isoPlayMode = enumOrDefault(obj.optString("isoPlayMode", cur.isoPlayMode.name), cur.isoPlayMode),
             autoEnterPipOnLeave = obj.optBoolean("autoEnterPipOnLeave", cur.autoEnterPipOnLeave),
+            showPipButton = obj.optBoolean("showPipButton", cur.showPipButton),
             backgroundAudioPlayback = obj.optBoolean("backgroundAudioPlayback", cur.backgroundAudioPlayback),
             preferredAudioLang = obj.optString("preferredAudioLang", cur.preferredAudioLang),
             preferredSubLang = obj.optString("preferredSubLang", cur.preferredSubLang),
@@ -710,6 +713,7 @@ class PrismPreferences(context: Context) {
             autoPlayNextLimit = prefs.getInt("auto_play_next_limit", 0).coerceIn(0, 20),
             isoPlayMode = enumOrDefault(prefs.getString("iso_play_mode", null), IsoPlayMode.AUTO_PROXY),
             autoEnterPipOnLeave = prefs.getBoolean("auto_enter_pip_on_leave", true),
+            showPipButton = prefs.getBoolean("show_pip_button", true),
             backgroundAudioPlayback = prefs.getBoolean("background_audio_playback", false),
             preferredAudioLang = prefs.getString("pref_audio_lang", "chi").orEmpty().ifBlank { "chi" },
             preferredSubLang = prefs.getString("pref_sub_lang", "chi").orEmpty().ifBlank { "chi" },
@@ -861,6 +865,7 @@ class PrismPreferences(context: Context) {
             .putInt("auto_play_next_limit", s.autoPlayNextLimit.coerceIn(0, 20))
             .putString("iso_play_mode", s.isoPlayMode.name)
             .putBoolean("auto_enter_pip_on_leave", s.autoEnterPipOnLeave)
+            .putBoolean("show_pip_button", s.showPipButton)
             .putBoolean("background_audio_playback", s.backgroundAudioPlayback)
             .putString("pref_audio_lang", s.preferredAudioLang)
             .putString("pref_sub_lang", s.preferredSubLang)
